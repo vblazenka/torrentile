@@ -276,3 +276,33 @@ test "of two connections the newer one's piece comes first, then the older one's
         e.shut_down()
     }
 }
+
+test "a player of a file that is left out gets what is there, and then the end" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let data = std.rand.stream_bytes(5, 600_000)
+        plant_video(data, 32768, 500_000)?
+        let e = open_engine("a", 1)?
+        e.serve_players("secret")
+        e.handle(.Add { what: "/t.torrent", dir: "/dl" })
+        for p in 0..2u64 { assert e.torrents[0].write_piece(p, data.slice(p * 32768, (p + 1) * 32768)) }
+        let fd = connect_player(e, get(e, path_of(e, 0), ""))?
+        let got = std.bytes.Bytes.new()
+        for _ in 0..20 {
+            e.step(1_000_000)
+            assert take(fd, mut got)
+        }
+        assert body_of(got) == data.slice(0, 65536)
+        e.handle(.Choose { id: e.torrents[0].id, file: .Some(0), chosen: false })
+        let open = true
+        for _ in 0..20 {
+            e.step(1_000_000)
+            open = open && take(fd, mut got)
+        }
+        assert !open && body_of(got).len() == 65536
+        std.sys.Net.close_quiet(std.os.from_raw(fd))
+        // What is there can still be played, the rest not even be asked for.
+        assert answer_to(mut e, get(e, path_of(e, 0), "Range: bytes=0-99\r\n"))?.starts_with("HTTP/1.1 206")
+        assert answer_to(mut e, get(e, path_of(e, 0), "Range: bytes=400000-\r\n"))?.starts_with("HTTP/1.1 503")
+        e.shut_down()
+    }
+}

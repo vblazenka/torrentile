@@ -209,6 +209,14 @@ test "what a player needs comes first and in order, then the rarest again" {
     let other: Vec<bloodrent.wire.Block> = []
     p.pick(all(40), 3, [], mut other)
     assert order_of(other) == [21, 22]
+    // Nor is anything asked for that the user left out.
+    let wanted = Bitfield.full(40)
+    wanted.clear(35)
+    p.set_wanted(wanted)
+    p.urgent = [Stretch { from: 35, to: 37 }]
+    let some: Vec<bloodrent.wire.Block> = []
+    p.pick(all(40), 2, [], mut some)
+    assert order_of(some) == [36]
     // A stretch past the end asks for nothing.
     p.urgent = [Stretch { from: 39, to: 90 }]
     let last: Vec<bloodrent.wire.Block> = []

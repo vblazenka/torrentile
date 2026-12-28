@@ -200,15 +200,23 @@ priv fn State.choose_file(mut s: State, id: u64, file: Option<u64>, chosen: bool
     }
 }
 
-/// Plays what is at `address`. A paused torrent goes on, unless it is complete already.
+/// Plays what is at `address`. A paused torrent goes on, unless it is complete already, and a file that was
+/// left out is taken in.
 priv fn State.play(mut s: State, id: u64, address: str) {
     let .Some(t) = s.find(id) else { return }
     let missing = t.done < t.size
+    let left_out: Option<u64> = .None
+    if s.snap.detail is .Some(d) && d.id == id && d.files.find_index({ f => f.address == address && !f.chosen }) is .Some(i) {
+        left_out = .Some(d.files[i].index)
+        missing = true
+    }
     if t.status == .Failed && missing {
         s.notify("This torrent has stopped: ${t.error}")
         return
     }
-    if t.status == .Paused && missing { s.outbox.push(.Resume(id)) }
+    let wake = t.status == .Paused && missing
+    if left_out is .Some(_) { s.choose_file(id, left_out, true) }
+    if wake { s.outbox.push(.Resume(id)) }
     s.to_play.push(address.clone())
 }
 
