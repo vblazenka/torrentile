@@ -1,0 +1,17 @@
+# Built programs: `blood build -o bloodrent` and packaging/make-app.sh
+/bloodrent
+/build/
+
+# Blood's local store, if one is kept in the project
+.blood/
+.blood-db/
+
+# Debug symbols
+*.dSYM/
+
+# macOS and editors
+.DS_Store
+._*
+.idea/
+.vscode/
+*.swp
