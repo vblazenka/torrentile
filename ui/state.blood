@@ -75,6 +75,8 @@ pub struct State {
     /// The links the user is being asked about, and those that came since.
     pub offers: Vec<Offer> = []
     later: Vec<Offer> = []
+    /// Ticks until the question about them can be answered.
+    pause: u64 = 0
     pub notices: Vec<Notice> = []
     pub history: Vec<History> = []
     pub script: Script = Script.new()
@@ -88,13 +90,14 @@ pub fn State.new(download_dir: str) -> State {
 /// the speed graphs and notices keep time.
 pub fn State.receive(mut s: State, move snap: bloodrent.view.Snapshot) {
     for n in mut s.notices { n.ticks_left -= 1 }
+    if s.pause > 0 && s.removing is .None { s.pause -= 1 }
     s.notices.retain({ n => n.ticks_left > 0 })
     for text in snap.notices { s.notify(text) }
     s.remember(snap)
     s.snap = move snap
     if s.selected is .Some(id) && s.find(id) is .None { s.select(.None) }
     let gone = if s.removing is .Some(r) { s.find(r.id) is .None } else { false }
-    if gone { s.removing = .None }
+    if gone { s.close_removal() }
 }
 
 priv fn State.remember(mut s: State, snap: bloodrent.view.Snapshot) {
@@ -167,6 +170,12 @@ priv fn State.toggle(mut s: State, id: u64) {
     s.outbox.push(if stopped { .Resume(id) } else { .Pause(id) })
 }
 
+/// A question about links may have waited behind this one.
+priv fn State.close_removal(mut s: State) {
+    s.removing = .None
+    s.pause = PAUSE
+}
+
 priv fn State.ask_remove(mut s: State, id: u64) {
     let .Some(t) = s.find(id) else { return }
     s.removing = .Some(Removal { id, name: t.name.clone() })
@@ -209,13 +218,13 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { ui.deskt
         .AskRemoveSelected => if s.selected is .Some(id) { s.ask_remove(id) }
         .Remove { delete_files } => {
             let id = if s.removing is .Some(r) { r.id } else { return }
-            s.removing = .None
+            s.close_removal()
             s.outbox.push(.Remove { id, delete_files })
             if s.selected == .Some(id) { s.select(.None) }
         }
         .Opened(items) => s.opened(items)
         .AddOffered => s.answer(true)
-        .Dismiss => if s.removing is .Some(_) { s.removing = .None } else if !s.offers.is_empty() { s.answer(false) } else { s.select(.None) }
+        .Dismiss => if s.removing is .Some(_) { s.close_removal() } else if !s.offers.is_empty() { s.answer(false) } else { s.select(.None) }
     }
 }
 

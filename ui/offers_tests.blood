@@ -2,7 +2,25 @@ namespace bloodrent.ui
 
 const HASH: str = "a9993e364706816aba3e25717850c26c9cd0d89d"
 
-fn link(name: str) -> bloodrent.opened.Item { .Link("magnet:?xt=urn:btih:$HASH&dn=$name") }
+fn link(n: u64, name: str) -> bloodrent.opened.Item { .Link(address(n, name)) }
+
+fn address(n: u64, name: str) -> str {
+    let hash = "$n"
+    while hash.len() < 40 { hash = "0$hash" }
+    "magnet:?xt=urn:btih:$hash&dn=$name"
+}
+
+fn State.open(mut s: State, items: Vec<bloodrent.opened.Item>) {
+    provide { ui.desktop.Host.Memory } {
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Opened(items.clone()), mut cmds)
+    }
+}
+
+/// Lets `n` ticks pass.
+fn State.wait(mut s: State, n: u64) {
+    for _ in 0..n { s.receive(bloodrent.view.Snapshot { notices: [], ..s.snap.clone() }) }
+}
 
 /// What the engine would be asked to add.
 fn added(mut s: State) -> Vec<str> {
@@ -12,50 +30,79 @@ fn added(mut s: State) -> Vec<str> {
     out
 }
 
+fn question() -> ui.Id { ui.key("root").child("offers") }
+
+fn answer_button(key: str) -> ui.Id { question().child("center").child("panel").child("buttons").child(key) }
+
 test "files from Finder are added at once, links only after a yes" {
-    provide { ui.desktop.Host.Memory } {
-        let s = State.new("/dl")
-        let cmds = ui.Cmds.new<Msg>()
-        on(mut s, .Opened([.File("/a.torrent"), link("one"), .File("/b.torrent"), link("two")]), mut cmds)
-        assert added(mut s) == ["/a.torrent", "/b.torrent"]
-        assert s.offers.len() == 2 && s.offers[0].name == "one"
-        on(mut s, .AddOffered, mut cmds)
-        assert added(mut s).len() == 2 && s.offers.is_empty()
-        on(mut s, .Opened([link("three")]), mut cmds)
-        on(mut s, .Dismiss, mut cmds)
-        assert added(mut s).is_empty() && s.offers.is_empty()
-    }
+    let s = State.new("/dl")
+    s.open([.File("/a.torrent"), link(1, "one"), .File("/b.torrent"), link(2, "two")])
+    assert added(mut s) == ["/a.torrent", "/b.torrent"]
+    assert s.offers.len() == 2 && s.offers[0].name == "one"
+    s.wait(1)
+    s.answer(true)
+    assert added(mut s).len() == 2 && s.offers.is_empty()
+    s.open([link(3, "three")])
+    s.wait(PAUSE)
+    s.answer(false)
+    assert added(mut s).is_empty() && s.offers.is_empty()
 }
 
 test "a link that comes while the question is open is not part of the answer" {
+    let s = State.new("/dl")
+    s.open([link(1, "seen")])
+    s.open([link(2, "unseen"), link(1, "other name")])
+    s.wait(1)
+    assert s.offers.len() == 1
+    s.answer(true)
+    assert added(mut s) == [address(1, "seen")]
+    assert s.offers.len() == 1 && s.offers[0].name == "unseen"
+}
+
+test "a second click or Return never answers the next question" {
     provide { ui.desktop.Host.Memory } {
-        let s = State.new("/dl")
-        let cmds = ui.Cmds.new<Msg>()
-        on(mut s, .Opened([link("seen")]), mut cmds)
-        on(mut s, .Opened([link("unseen"), link("seen")]), mut cmds)
-        assert s.offers.len() == 1
-        on(mut s, .AddOffered, mut cmds)
-        assert added(mut s) == ["magnet:?xt=urn:btih:$HASH&dn=seen"]
-        assert s.offers.len() == 2 && s.offers[0].name == "unseen"
-        on(mut s, .Dismiss, mut cmds)
-        assert s.offers.is_empty()
+        for yes in [true, false] {
+            let s = sample()
+            let r = Rig.open(s)
+            s.open([link(1, "wanted")])
+            s.open([link(2, "never-seen")])
+            r.show(s)
+            let button = answer_button(if yes { "add" } else { "cancel" })
+            // A page can also time its link so that the question opens under a click.
+            r.press(mut s, button)
+            assert s.offers[0].name == "wanted"
+            s.wait(1)
+            r.show(s)
+            let .Some(at) = r.scene.rect_of(button) else { fail std.NotFound {} }
+            let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0)
+            for ticks in 0..PAUSE {
+                r.input(mut s, .Down { x, y })
+                r.input(mut s, .Up { x, y })
+                r.key(mut s, .Enter)
+                assert s.offers.len() == 1 && s.offers[0].name == "never-seen" && r.scene.rect_of(question()) is .Some(_) == (ticks == PAUSE - 1)
+                s.wait(1)
+                r.show(s)
+            }
+            // None of those clicks gave the focus to the button.
+            r.key(mut s, .Enter)
+            assert s.offers.len() == 1 && added(mut s).len() == (if yes { 1 } else { 0 })
+            r.press(mut s, button)
+            assert s.offers.is_empty() && added(mut s).len() == (if yes { 1 } else { 0 })
+        }
     }
 }
 
-test "a page that sends links without end gets nowhere" {
-    provide { ui.desktop.Host.Memory } {
-        let s = State.new("/dl")
-        let cmds = ui.Cmds.new<Msg>()
-        for i in 0..200u64 { on(mut s, .Opened([link("n$i"), link("n$i")]), mut cmds) }
-        let questions: u64 = 0
-        let seen: u64 = 0
-        while !s.offers.is_empty() {
-            questions += 1
-            seen += s.offers.len()
-            on(mut s, .Dismiss, mut cmds)
-        }
-        assert questions == 2 && seen == MAX_OFFERS && s.notices.len() == 1
+test "every torrent of a question is named, and a page that sends links without end gets nowhere" {
+    let s = State.new("/dl")
+    for i in 0..200u64 { s.open([link(i, "n$i"), link(i, "again")]) }
+    let sizes: Vec<u64> = []
+    while !s.offers.is_empty() {
+        s.wait(PAUSE)
+        sizes.push(s.offers.len())
+        s.answer(true)
     }
+    // The first came alone, before the others.
+    assert sizes == [1, 6, 6, 6, 1] && added(mut s).len() == MAX_OFFERS
 }
 
 test "links that are no use are explained, and names can't disguise themselves" {
@@ -70,6 +117,9 @@ test "links that are no use are explained, and names can't disguise themselves" 
         // Schemes may be written in capitals. U+202E would turn the rest of the line around.
         on(mut s, .Opened([.Link("MAGNET:?xt=urn:btih:$HASH&dn=a%E2%80%AEb%0Ac")]), mut cmds)
         assert s.offers[0].link.starts_with("magnet:?") && !s.offers[0].name.contains("\u{202e}") && !s.offers[0].name.contains("\n")
+        // Without a name there is still something to go by.
+        on(mut s, .Opened([.Link("magnet:?xt=urn:btih:b9993e364706816aba3e25717850c26c9cd0d89d&dn=%20%E2%80%AE%0A")]), mut cmds)
+        assert s.later[0].name == "Without a name: b9993e364706816aba3e25717850c26c9cd0d89d"
     }
 }
 
@@ -77,15 +127,15 @@ test "the question about links is answered with its buttons, never with Return" 
     provide { ui.desktop.Host.Memory } {
         let s = sample()
         let r = Rig.open(s)
-        let cmds = ui.Cmds.new<Msg>()
-        on(mut s, .Opened([link("one")]), mut cmds)
+        s.open([link(1, "one")])
+        s.wait(1)
         r.show(s)
         for key in [ui.KeyIn.Enter, ui.KeyIn.Space, ui.KeyIn.Down] { r.key(mut s, key) }
         assert s.offers.len() == 1 && s.selected is .None && sent(mut s) == ""
-        let buttons = ui.key("root").child("offers").child("center").child("panel").child("buttons")
-        r.press(mut s, buttons.child("add"))
+        r.press(mut s, answer_button("add"))
         assert s.offers.is_empty() && added(mut s).len() == 1
-        on(mut s, .Opened([link("two")]), mut cmds)
+        s.open([link(2, "two")])
+        s.wait(PAUSE)
         r.show(s)
         r.key(mut s, .Escape)
         assert s.offers.is_empty() && added(mut s).is_empty()
@@ -99,13 +149,16 @@ test "one question at a time" {
         r.press(mut s, row_of(2))
         r.key(mut s, .Backspace)
         let _ = sent(mut s)
-        let cmds = ui.Cmds.new<Msg>()
-        on(mut s, .Opened([link("one")]), mut cmds)
+        s.open([link(1, "one")])
+        s.wait(5)
         r.show(s)
-        assert r.scene.rect_of(ui.key("root").child("offers")) is .None
+        assert r.scene.rect_of(question()) is .None
         r.key(mut s, .Escape)
-        assert s.removing is .None && s.offers.len() == 1
-        assert r.scene.rect_of(ui.key("root").child("offers")) is .Some(_)
+        // Its buttons would be where those of the other question were a moment ago.
+        assert s.removing is .None && s.offers.len() == 1 && r.scene.rect_of(question()) is .None
+        s.wait(PAUSE)
+        r.show(s)
+        assert r.scene.rect_of(question()) is .Some(_)
     }
 }
 
@@ -113,18 +166,18 @@ test "the question fits the smallest window, whatever the names" {
     provide { ui.desktop.Host.Memory } {
         let long = ""
         for _ in 0..60u64 { long.push("long+name+") }
-        let s = State.new("/$long")
-        let cmds = ui.Cmds.new<Msg>()
-        for i in 0..MAX_OFFERS { on(mut s, .Opened([link("$i$long")]), mut cmds) }
-        on(mut s, .Dismiss, mut cmds)
-        assert s.offers.len() == MAX_OFFERS - 1
+        let s = State.new("/$long/end")
+        let items: Vec<bloodrent.opened.Item> = []
+        for i in 0..PER_QUESTION { items.push(link(i, "$i$long")) }
+        s.open(items)
+        assert s.offers.len() == PER_QUESTION
         let scene = ui.Scene.open<Msg>(2048, MIN_W, MIN_H)
         let shell = ui.FakeShell {}
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
-        let panel = ui.key("root").child("offers").child("center").child("panel")
+        let panel = question().child("center").child("panel")
         let .Some(frame) = scene.rect_of(panel) else { fail std.NotFound {} }
         assert frame.x >= 0.0 && frame.y >= 0.0 && frame.x + frame.w <= MIN_W && frame.y + frame.h <= MIN_H
-        for id in [panel.child("folder"), panel.child("buttons").child("cancel"), panel.child("buttons").child("add")] {
+        for id in [panel.child("names").index(PER_QUESTION - 1), panel.child("folder"), panel.child("buttons").child("cancel"), panel.child("buttons").child("add")] {
             let .Some(at) = scene.rect_of(id) else { fail std.NotFound {} }
             assert at.w > 0.0 && at.x >= frame.x && at.x + at.w <= frame.x + frame.w && at.y + at.h <= frame.y + frame.h
         }

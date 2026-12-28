@@ -14,6 +14,22 @@ pub fn printable(text: str, limit: u64) -> str {
     out
 }
 
+/// `text` with its middle left out if it is longer than `limit` characters. The end of a path tells most.
+pub fn shorten(text: str, limit: u64) -> str {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    if n <= limit { return text.clone() }
+    let head = limit / 3
+    let out = ""
+    let i: u64 = 0
+    for c in text.chars() {
+        if i == head { out.push("…") }
+        if i < head || i >= n - (limit - head - 1) { out.push_char(c) }
+        i += 1
+    }
+    out
+}
+
 /// `1.4 GB`, in powers of 1000 as the Finder counts.
 pub fn size(bytes: u64) -> str {
     if bytes < 1000 { return "$bytes B" }

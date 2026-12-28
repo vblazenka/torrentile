@@ -33,7 +33,7 @@ pub fn draw(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) {
             footer(mut v, s, look)
         }
         notices(mut v, s)
-        if s.removing is .Some(r) { removal_dialog(mut v, r, look) } else if !s.offers.is_empty() { offers_dialog(mut v, s, look) }
+        if s.removing is .Some(r) { removal_dialog(mut v, r, look) } else if s.is_asking() { offers_dialog(mut v, s, look) }
     }
 }
 

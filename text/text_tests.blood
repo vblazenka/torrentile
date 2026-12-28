@@ -12,3 +12,8 @@ test "control characters and direction marks are dropped" {
     assert printable("a\nb\u{202e}c", 100) == "abc"
     assert printable("abcdefgh", 6) == "abc"
 }
+
+test "a long path keeps its start and its end" {
+    assert shorten("/Users/é/Downloads", 18) == "/Users/é/Downloads"
+    assert shorten("/Volumes/disk/one/two/three", 12) == "/Vol…o/three" && shorten("/Volumes/é/ééééééé", 9) == "/Vo…ééééé"
+}
