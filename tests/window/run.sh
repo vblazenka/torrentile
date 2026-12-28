@@ -33,13 +33,14 @@ $bin --no-dht --allow-private-trackers --dir $w/dl2 --state $w/state2 --script t
 $bin --no-dht --allow-private-trackers --dir $w/dl --state $w/state --script tests/window/tour.txt $w/single.torrent > $w/app.log 2>&1 & app=$!; pids+=($app)
 began=$(date +%s)
 until id=$($w/window-id $app); [ "$id" != 0 ]; do sleep 0.1; [ $(($(date +%s) - began)) -gt 10 ] && { echo "FAIL no window opened"; exit 1; }; done
-failed=0; had=no
+failed=0; had=no; after=1; shots=()
 for shot in overview peers paused resumed question removed; do
-  # Halfway between two steps of the tour.
-  sleep 2; [ $shot = overview ] && sleep 1
-  screencapture -x -o -l$id $w/$shot.png || failed=1
-  [ $shot = question ] && [ -s $w/dl/single.bin ] && had=yes
+  # Halfway between two steps of the tour. Each has its own clock, so that no delay adds to the next.
+  after=$((after + 2))
+  (sleep $after; [ $shot = question ] && [ -s $w/dl/single.bin ] && touch $w/had; exec screencapture -x -o -l$id $w/$shot.png) & shots+=($!)
 done
+for shot in "${shots[@]}"; do wait $shot || { echo "FAIL a screenshot is missing"; failed=1; }; done
+[ -e $w/had ] && had=yes
 wait $app; code=$?
 [ $code = 0 ] && echo "ok   the window closed by itself" || { echo "FAIL exit code $code"; failed=1; }
 [ "$(grep -c '^connected' $w/seed.log)" -ge 2 ] \
