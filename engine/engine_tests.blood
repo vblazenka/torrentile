@@ -159,7 +159,7 @@ test "adding something unusable or twice tells the user" {
         assert s.notices[0] == "Could not add the torrent: this is not a torrent file"
         assert s.notices[1] == "Could not read missing.torrent: No such file or directory"
         assert s.notices[3] == "t is already in the list"
-        assert s.notices[4] == "Could not add the torrent: film.torrent is too large for a torrent file"
+        assert s.notices[4] == "Could not add the torrent: film.torrent is not a torrent file"
         assert a.snapshot().notices.is_empty()
         a.shut_down()
     }

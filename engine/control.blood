@@ -19,16 +19,13 @@ pub fn Engine.handle(mut e: Engine, command: bloodrent.view.Command) needs { std
 /// Adds a `.torrent` file or a magnet link.
 fn Engine.add(mut e: Engine, what: str, dir: str) needs { std.sys.Clock, std.sys.Fs } {
     let link = what.trim().starts_with("magnet:")
-    // Anything can be called `.torrent`, and be opened by a double click.
-    if !link && (try std.sys.Fs.stat(what)).ok() is .Some(st) && st.len > MAX_TORRENT_FILE {
-        e.notices.push("Could not add the torrent: ${std.path.file_name(what) ?? what.clone()} is too large for a torrent file")
-        return
-    }
     let source = try {
-        if link { bloodrent.meta.parse_magnet(what)? } else { bloodrent.meta.parse_torrent(std.sys.Fs.read(what)?)? }
+        // Anything can be called `.torrent` and be opened: a film, or a pipe that never says anything.
+        if link { bloodrent.meta.parse_magnet(what)? } else { bloodrent.meta.parse_torrent(std.sys.Fs.read_regular_bounded(what, MAX_TORRENT_FILE)?.into_vec())? }
     } catch {
         std.sys.IoError { kind, .. } => {
-            e.notices.push("Could not read ${std.path.file_name(what) ?? what.clone()}: ${kind.message()}")
+            let name = std.path.file_name(what) ?? what.clone()
+            e.notices.push(if kind is .Invalid { "Could not add the torrent: $name is not a torrent file" } else { "Could not read $name: ${kind.message()}" })
             return
         }
         err => {
