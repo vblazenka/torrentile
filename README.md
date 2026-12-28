@@ -23,6 +23,10 @@ blood build -o bloodrent
 Downloads go to `~/Downloads` unless you choose another folder at the bottom of the window. The list of
 torrents and what is already downloaded are kept in `~/Library/Application Support/bloodrent`.
 
+Open the app once before you click a magnet link or double-click a torrent file, so that macOS learns what
+it opens. If another program opens torrent files instead, choose bloodrent under "Open with" in Finder's Get
+Info window.
+
 In the window: ⌘O adds torrent files, ↑ and ↓ select, Space pauses or resumes, Delete removes, and
 Escape closes the details.
 
@@ -32,6 +36,8 @@ Escape closes the details.
 - HTTP, HTTPS and UDP trackers, the DHT, and peers found through other peers
 - Downloads the rarest pieces first and checks each piece before writing it to disk
 - Goes on where it stopped, and shares what it has
+- Opens `.torrent` files from Finder and magnet links from a browser. It asks before it adds a link, because
+  any web page can send one.
 - Drops peers that send bad data and moves on from peers that stop sending
 
 ## What it does not do
@@ -45,7 +51,6 @@ Escape closes the details.
   `--allow-private-trackers`
 - Speed limits, choosing single files of a torrent, or a stop at a share ratio. A finished torrent is
   shared until you pause it or quit.
-- Opening `.torrent` files or magnet links from Finder or a browser; use the window
 
 Your IP address is visible to trackers, the DHT and every peer, as with any BitTorrent client.
 
@@ -58,6 +63,7 @@ Your IP address is visible to trackers, the DHT and every peer, as with any BitT
 | `swarm/` | The parts of an engine: choosing pieces, files on disk, trackers, the DHT, saved state |
 | `engine/` | The engine, which joins those parts. One thread, no waiting on anything but the poller |
 | `ui/` | The window |
+| `mac/` | Receives the files and links that Finder and browsers send, in Objective-C |
 | `session.blood` | Runs the engine and its helper threads beside the window |
 | `main.blood` | Options and start-up |
 | `tests/` | Tests from outside: an independent swarm, and a tour of the window |

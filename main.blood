@@ -80,7 +80,7 @@ pub fn main() -> u8 {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio
         std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live
-        bloodrent.engine.Names.Live, http.DnsLookup, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live
+        bloodrent.engine.Names.Live, bloodrent.opened.Sys, http.DnsLookup, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live
         std.os.Libc, std.tasks.PoolTasks
     } {
         let home = std.sys.Env.var("HOME") ?? "."
@@ -117,7 +117,7 @@ fn load_script(path: Option<str>) -> bloodrent.ui.Script needs { std.sys.Fs } fa
     bloodrent.ui.Script.parse(text) catch { bloodrent.ui.BadScript { line } => fail BadUsage { message: "line $line of $p makes no sense" } }
 }
 
-fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 needs { bloodrent.engine.Names, http.Client, ui.WindowHost, ui.desktop.Host, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 needs { bloodrent.engine.Names, bloodrent.opened.Sys, http.Client, ui.WindowHost, ui.desktop.Host, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
     // A peer that hangs up must not end the program.
     std.sys.Process.ignore_sigpipe()
     let wanted = options.dir ?? bloodrent.resume.load_folder(options.state) ?? std.path.join(home, "Downloads")
@@ -151,7 +151,8 @@ fn absolute(what: str) -> str needs { std.sys.Fs } {
 }
 
 /// Runs the window until the user closes it.
-fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, move script: bloodrent.ui.Script) needs { std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
+fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, move script: bloodrent.ui.Script) needs { bloodrent.opened.Sys, std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
+    bloodrent.opened.listen()
     let runner = ui.app.Runner.open<ui.app.Main, bloodrent.ui.Msg>()
     defer runner.close()
     let state = bloodrent.ui.State.new(dir)
@@ -172,6 +173,8 @@ fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, mov
         if tick {
             // Nothing new: the same again, but its messages were already shown.
             s.receive(session.latest() ?? bloodrent.view.Snapshot { notices: [], ..std.mem.take(mut s.snap) })
+            let items = bloodrent.opened.take()
+            if !items.is_empty() { bloodrent.ui.on(mut s, .Opened(move items), mut cmds) }
             s.run_script(mut cmds)
         }
         if s.download_dir != folder {

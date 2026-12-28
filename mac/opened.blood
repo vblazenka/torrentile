@@ -1,0 +1,55 @@
+/// What Finder and browsers ask us to open. The other half is `opened.m`.
+namespace bloodrent.opened
+
+/// Longer links and paths are refused. Magnet links with dozens of trackers stay far below this.
+const MAX_BYTES: u64 = 16384
+
+pub enum Item {
+    /// The path of a file that was opened with this app or dropped on its icon.
+    File(str)
+    /// A link from anywhere, such as a web page. Nobody has checked it.
+    Link(str)
+    /// Something too long, or one too many at once.
+    Refused
+}
+
+pub extern service Sys {
+    @target(os = "macos")
+    fn listen() = "bloodrent_opened_listen"
+
+    @target(os = "macos")
+    fn next(mut out: [u8], mut len: u64) -> u32 = "bloodrent_opened_next"
+
+    @target(os = "macos")
+    fn explain(title: [u8], text: [u8]) = "bloodrent_opened_explain"
+}
+
+/// Starts to collect items. Call it before the window opens.
+pub fn listen() needs { Sys } {
+    if std.os.target() is .MacOs { Sys.listen() }
+}
+
+/// What came since the last call. Only for the window's thread.
+pub fn take() -> Vec<Item> needs { Sys } {
+    let out: Vec<Item> = []
+    if std.os.target() is .MacOs {
+        let buffer = Vec.filled<u8>(MAX_BYTES, 0)
+        while true {
+            let len: u64 = 0
+            let kind = Sys.next(mut buffer.slice_mut(0, MAX_BYTES), mut len)
+            if kind == 0 { break }
+            let text = std.text.from_utf8_lossy(buffer.view_of()[..len])
+            out.push(match kind {
+                1 => .File(move text)
+                2 => .Link(move text)
+                _ => .Refused
+            })
+        }
+    }
+    out
+}
+
+/// Shows a message in a window of its own and waits until it is closed.
+pub fn explain(title: str, text: str) needs { Sys } {
+    if std.os.target() is .MacOs { Sys.explain(std.bytes.of_str(title), std.bytes.of_str(text)) }
+}
