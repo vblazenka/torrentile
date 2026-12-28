@@ -427,3 +427,53 @@ test "of a block that several were asked for, the first copy is enough" {
         close_fakes(mut e)
     }
 }
+
+test "HEAD ignores ranges" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        plant_video(std.rand.stream_bytes(5, 100_000), 32768, 90_000)?
+        let e = open_engine("a", 1)?
+        e.serve_players("secret")
+        e.handle(.Add { what: "/t.torrent", dir: "/seed" })
+        while status_of(e) == .Checking { e.step(0) }
+        let head = answer_to(mut e, "HEAD ${path_of(e, 0)} HTTP/1.1\r\nHost: 127.0.0.1:${e.play_port}\r\nRange: bytes=0-99\r\n\r\n")?
+        assert head.starts_with("HTTP/1.1 200 ") && head.contains("90000") && head.ends_with("\r\n\r\n")
+        e.shut_down()
+    }
+}
+
+test "connections that say nothing or are forgotten make room, those in use stay" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let data = std.rand.stream_bytes(5, 600_000)
+        plant_video(data, 32768, 500_000)?
+        let e = open_engine("a", 1)?
+        e.serve_players("secret")
+        e.handle(.Add { what: "/t.torrent", dir: "/dl" })
+        let used = connect_player(e, get(e, path_of(e, 0), ""))?
+        for _ in 0..5 { e.step(1_000_000) }
+        let idle: Vec<i32> = []
+        for _ in 0..30 {
+            idle.push(connect_player(e, "GET ")?)
+            for _ in 0..5 { e.step(1_000_000) }
+        }
+        assert e.players.len() == MAX_PLAYERS && e.players[0].answered
+        // And a new one is still answered.
+        assert answer_to(mut e, get(e, "/nonsense", ""))?.starts_with("HTTP/1.1 404")
+        // Now all are in use, but one has stopped reading.
+        for fd in idle { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+        for _ in 0..20 { e.step(1_000_000) }
+        assert e.players.len() == 1
+        let more: Vec<i32> = []
+        for _ in 1..MAX_PLAYERS {
+            more.push(connect_player(e, get(e, path_of(e, 0), ""))?)
+            for _ in 0..5 { e.step(1_000_000) }
+        }
+        e.players[5].awaiting_write = true
+        let stopped = e.players[5].serial
+        more.push(connect_player(e, get(e, path_of(e, 0), ""))?)
+        for _ in 0..5 { e.step(1_000_000) }
+        assert e.players.len() == MAX_PLAYERS && e.player_index(stopped) is .None && e.players[MAX_PLAYERS - 1].answered
+        for fd in more { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
+        std.sys.Net.close_quiet(std.os.from_raw(used))
+        e.shut_down()
+    }
+}

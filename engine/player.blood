@@ -37,7 +37,8 @@ struct Reading {
 struct Player {
     serial: u64
     fd: i32
-    opened: u64
+    /// When it was opened, or last took something.
+    moved: u64
     rx: std.bytes.Bytes = std.bytes.Bytes.new()
     tx: std.bytes.Bytes = std.bytes.Bytes.new()
     /// How far `rx` was searched for the end of the request.
@@ -85,14 +86,27 @@ fn Engine.accept_players(mut e: Engine) needs { std.sys.Net, std.sys.Poll } {
         let next = try std.sys.Net.accept_nonblocking(l)
         let _ = std.os.into_raw(move l)
         let .Ok(fd) = move next else { return }
-        if e.players.len() >= MAX_PLAYERS {
-            std.sys.Net.close_quiet(move fd)
-            continue
-        }
+        e.make_room_for_player()
         e.last_serial += 1
         let serial = e.last_serial
-        if e.watch_socket(move fd, serial) is .Some(open) { e.players.push(Player { serial, fd: open, opened: e.now }) }
+        if e.watch_socket(move fd, serial) is .Some(open) { e.players.push(Player { serial, fd: open, moved: e.now }) }
     }
+}
+
+/// Players forget connections. When there are too many, closes the one least likely to be missed: one that
+/// asked for nothing, else one whose player has stopped reading, else any; of several the most idle.
+priv fn Engine.make_room_for_player(mut e: Engine) needs { std.sys.Net, std.sys.Poll } {
+    let open: u64 = 0
+    let least: Option<(u64, u64, u64)> = .None
+    for q in 0..e.players.len() {
+        let p = e.players[q]
+        if p.dead { continue }
+        open += 1
+        let use = if !p.answered { 0 } else if p.awaiting_write { 1 } else { 2 }
+        if least is .Some((u, moved, _)) && (use > u || use == u && p.moved >= moved) { continue }
+        least = .Some((use, p.moved, q))
+    }
+    if open >= MAX_PLAYERS && least is .Some((_, _, q)) { e.close_player(q) }
 }
 
 /// Closes the connection of player `q`. The entry goes at the end of the turn.
@@ -196,7 +210,8 @@ fn Engine.respond(mut e: Engine, q: u64, rx: [u8], head: http.RequestHead) {
     let size = e.torrents[t].info.files[file].len
     // The hash stands for the contents, which therefore never change.
     let etag = "\"${e.torrents[t].source.hash.hex()}-$file\""
-    let wanted = header_of(rx, head, "range")
+    // Only GET has ranges.
+    let wanted = if head.method == .Head { "" } else { header_of(rx, head, "range") }
     let only_if = header_of(rx, head, "if-range")
     if !only_if.is_empty() && !http.if_range_matches(only_if, .None, .Some(etag.clone())) { wanted = "" }
     let range: Option<http.ByteRange> = match http.parse_byte_range(wanted, size) {
@@ -243,6 +258,7 @@ fn Engine.feed(mut e: Engine, q: u64) needs { std.sys.Fs, std.sys.Net, std.sys.P
         match write_some(e.players[q].fd, e.players[q].tx) {
             .Moved(n) => {
                 e.players[q].tx.consume(n)
+                e.players[q].moved = e.now
                 sent += n
             }
             .Blocked => return e.watch_player(q, true)
@@ -289,7 +305,7 @@ fn Engine.load_media(mut e: Engine, q: u64) needs { std.sys.Fs, std.sys.Net, std
 /// Once a second: hangs up on those who connect and then say nothing.
 fn Engine.tend_players(mut e: Engine) needs { std.sys.Net, std.sys.Poll } {
     for q in 0..e.players.len() {
-        if !e.players[q].answered && e.now > e.players[q].opened + 10 * SECOND { e.close_player(q) }
+        if !e.players[q].answered && e.now > e.players[q].moved + 10 * SECOND { e.close_player(q) }
     }
 }
 
