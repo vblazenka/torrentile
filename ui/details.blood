@@ -2,8 +2,6 @@
 namespace bloodrent.ui
 
 const PANE_H: f32 = 220.0
-/// More rows than this would only slow the window down; nobody reads them.
-const MAX_ROWS: u64 = 500
 
 fn details(mut v: ui.View<Msg>, s: State, t: bloodrent.view.Torrent, look: Look) {
     let st = v.style(ui.Style { bg: .Some(color(PANEL)) })
@@ -23,9 +21,9 @@ fn details(mut v: ui.View<Msg>, s: State, t: bloodrent.view.Torrent, look: Look)
         if s.snap.detail is .Some(d) && d.id == t.id {
             match s.tab {
                 .Overview => overview(mut v, s, t, d, look)
-                .Files => files(mut v, d, look)
-                .Peers => peers(mut v, d, look)
-                .Trackers => trackers(mut v, d, look)
+                .Files => files(mut v, d, s.rows, look)
+                .Peers => peers(mut v, d, s.rows, look)
+                .Trackers => trackers(mut v, d, s.rows, look)
             }
         }
     }
@@ -164,42 +162,57 @@ priv fn note(mut v: ui.View<Msg>, text: str, look: Look) {
     v.row("note", ui.Box { pad: ui.Insets.xy(SIDE, 6.0) }) { mut v => v.text("text", text, look.muted) }
 }
 
-/// "and 12 more" when a table was cut off.
-priv fn rest(mut v: ui.View<Msg>, total: u64, look: Look) {
-    if total > MAX_ROWS { note(mut v, "and ${total - MAX_ROWS} more", look) }
+/// Offers the rows that a long table left out.
+priv fn rest(mut v: ui.View<Msg>, total: u64, max: u64, look: Look) {
+    if total <= max { return }
+    v.row("rest", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(SIDE, 4.0) }) { mut v =>
+        v.text("text", "${total - max} more", look.muted)
+        button(mut v, "more", "Show more", .Quiet, .MoreRows)
+    }
 }
 
 priv const NUM: ui.Sizing = ui.Sizing.Fixed { pt: 78.0 }
 
-priv fn files(mut v: ui.View<Msg>, d: bloodrent.view.Detail, look: Look) {
+priv fn files(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64, look: Look) {
     if d.files.is_empty() {
         note(mut v, "The file list has not arrived yet.", look)
         return
     }
+    let chosen: u64 = 0
+    for f in d.files { if f.chosen { chosen += 1 } }
+    let every: Tick = if chosen == d.files.len() { .On } else if chosen == 0 { .Off } else { .Mixed }
+    let total = count(d.files.len(), "file")
     let head = v.style(text_style(11.5, ui.FACE_MEDIUM, .Right, FAINT))
     table(mut v, "files", { mut v =>
-        line(mut v, "name", count(d.files.len(), "file"), .Fill, SMALL_LINE, look.heading)
+        checkbox(mut v, "every", "Download all files", every, .ChooseFile { id: d.id, file: .None, chosen: every != .On })
+        line(mut v, "name", if every == .On { total.clone() } else { "$chosen of $total" }, .Fill, SMALL_LINE, look.heading)
         line(mut v, "folder", "Folder", .Fill, SMALL_LINE, look.heading)
         line(mut v, "size", "Size", NUM, SMALL_LINE, head)
         line(mut v, "done", "Done", NUM, SMALL_LINE, head)
     }, { mut v =>
-        for i in 0..std.num.min(d.files.len(), MAX_ROWS) {
+        for i in 0..std.num.min(d.files.len(), max) {
             let f = d.files[i]
             table_row(mut v, i) { mut v =>
                 // The name first: in a long path it is the part that tells files apart.
                 let slash = f.path.rfind("/") ?? f.path.len()
                 let from = if slash == f.path.len() { 0 } else { slash + 1 }
-                line(mut v, "name", f.path[from..], .Fill, LINE, look.body)
+                checkbox(mut v, "chosen", "Download ${f.path[from..]}", if f.chosen { .On } else { .Off }, .ChooseFile { id: d.id, file: .Some(f.index), chosen: !f.chosen })
+                line(mut v, "name", f.path[from..], .Fill, LINE, if f.chosen { look.body } else { look.muted })
                 line(mut v, "folder", if from == 0 { "" } else { f.path[..slash] }, .Fill, LINE, look.muted)
                 line(mut v, "size", bloodrent.text.size(f.size), NUM, LINE, look.muted_end)
-                line(mut v, "done", if f.size == 0 { "100%" } else { bloodrent.text.percent(f.done, f.size) }, NUM, LINE, look.muted_end)
+                line(mut v, "done", f.done_text(), NUM, LINE, look.muted_end)
             }
         }
-        rest(mut v, d.files.len(), look)
+        rest(mut v, d.files.len(), max, look)
     })
 }
 
-priv fn peers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, look: Look) {
+fn bloodrent.view.File.done_text(f: bloodrent.view.File) -> str {
+    if !f.chosen && f.done == 0 { return "" }
+    if f.size == 0 { "100%" } else { bloodrent.text.percent(f.done, f.size) }
+}
+
+priv fn peers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64, look: Look) {
     if d.peers.is_empty() {
         note(mut v, "Nobody is connected.", look)
         return
@@ -212,7 +225,7 @@ priv fn peers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, look: Look) {
         line(mut v, "down", "Download", NUM, SMALL_LINE, head)
         line(mut v, "up", "Upload", NUM, SMALL_LINE, head)
     }, { mut v =>
-        for i in 0..std.num.min(d.peers.len(), MAX_ROWS) {
+        for i in 0..std.num.min(d.peers.len(), max) {
             let p = d.peers[i]
             table_row(mut v, i) { mut v =>
                 line(mut v, "address", p.address, .Fixed { pt: 285.0 }, LINE, look.body)
@@ -222,14 +235,14 @@ priv fn peers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, look: Look) {
                 line(mut v, "up", rate_text(p.up), NUM, LINE, look.muted_end)
             }
         }
-        rest(mut v, d.peers.len(), look)
+        rest(mut v, d.peers.len(), max, look)
     })
 }
 
 /// Empty when idle, so that the active peers stand out.
 fn rate_text(rate: u64) -> str { if rate == 0 { "" } else { bloodrent.text.speed(rate) } }
 
-priv fn trackers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, look: Look) {
+priv fn trackers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64, look: Look) {
     if d.trackers.is_empty() {
         note(mut v, "This torrent names no trackers. Peers come from the DHT and from other peers.", look)
         return
@@ -242,7 +255,7 @@ priv fn trackers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, look: Look) {
         line(mut v, "leechers", "Leechers", .Fixed { pt: 60.0 }, SMALL_LINE, head)
         line(mut v, "next", "Next", NUM, SMALL_LINE, head)
     }, { mut v =>
-        for i in 0..std.num.min(d.trackers.len(), MAX_ROWS) {
+        for i in 0..std.num.min(d.trackers.len(), max) {
             let t = d.trackers[i]
             table_row(mut v, i) { mut v =>
                 line(mut v, "url", t.url, .Fill, LINE, look.body)
@@ -252,7 +265,7 @@ priv fn trackers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, look: Look) {
                 line(mut v, "next", if t.next is .Some(n) { bloodrent.text.duration(n) } else { "" }, NUM, LINE, look.muted_end)
             }
         }
-        rest(mut v, d.trackers.len(), look)
+        rest(mut v, d.trackers.len(), max, look)
     })
 }
 

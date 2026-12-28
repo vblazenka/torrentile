@@ -16,6 +16,8 @@ pub struct Record {
     /// The files as they were when `have` was true, one stamp each. If they differ now, `have` can't
     /// be trusted and the files must be checked again.
     pub stamps: Vec<bloodrent.store.Stamp> = []
+    /// See `Store.places`.
+    pub places: Vec<bloodrent.store.Place> = []
 }
 
 /// Not a record this program wrote, or a damaged one.
@@ -23,6 +25,7 @@ pub struct Record {
 pub struct Error {}
 
 const SUFFIX: str = ".resume"
+const SIDE_SUFFIX: str = ".parts"
 const NODES_FILE: str = "dht.nodes"
 const FOLDER_FILE: str = "download-folder"
 
@@ -32,6 +35,16 @@ pub fn encode(r: Record) -> Vec<u8> {
     put_int(mut out, "added", r.added)
     put_str(mut out, "dir", r.dir)
     put_int(mut out, "downloaded", r.downloaded)
+    let places: Vec<u8> = []
+    for p in r.places {
+        places.push(match p {
+            .Chosen => 'c'
+            .Kept => 'k'
+            .Aside => 'a'
+        })
+    }
+    bloodrent.bencode.push_str(mut out, "files")
+    bloodrent.bencode.push_bytes(mut out, places)
     bloodrent.bencode.push_str(mut out, "hash")
     bloodrent.bencode.push_bytes(mut out, r.source.hash.bytes)
     bloodrent.bencode.push_str(mut out, "have")
@@ -116,6 +129,15 @@ pub fn decode(bytes: [u8]) -> Record fails { Error } {
             stamps.push(bloodrent.store.Stamp { len: len.to_u64(), modified })
         }
     }
+    let places: Vec<bloodrent.store.Place> = []
+    for b in v.get_bytes("files") ?? [] {
+        places.push(match b {
+            'c' => .Chosen
+            'k' => .Kept
+            'a' => .Aside
+            _ => fail Error {}
+        })
+    }
     let peers = if v.get("peers") is .Some(p) { read_addrs(p) } else { [] }
     Record {
         source: bloodrent.meta.Source {
@@ -128,6 +150,7 @@ pub fn decode(bytes: [u8]) -> Record fails { Error } {
         added: v.get_u64("added") ?? 0
         have: v.get_bytes("have") ?? []
         stamps: move stamps
+        places: move places
     }
 }
 
@@ -164,6 +187,11 @@ pub fn release(move c: Claim) needs { std.sys.Fs } {
 
 priv fn file_of(state_dir: str, hash: bloodrent.meta.InfoHash) -> str {
     std.path.join(state_dir, "${hash.hex()}$SUFFIX")
+}
+
+/// Where a torrent keeps data of files that the user left out; see `Store`.
+pub fn side_file(state_dir: str, hash: bloodrent.meta.InfoHash) -> str {
+    std.path.join(state_dir, "${hash.hex()}$SIDE_SUFFIX")
 }
 
 /// Writes the torrent's file in `state_dir`. After a crash the file is either the old or the new one.

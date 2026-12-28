@@ -11,6 +11,7 @@ pub fn Engine.handle(mut e: Engine, command: bloodrent.view.Command) needs { std
         .Resume(id) => if e.find(id) is .Some(t) { e.resume(t) }
         .Remove { id, delete_files } => if e.find(id) is .Some(t) { e.remove(t, delete_files) }
         .Recheck(id) => if e.find(id) is .Some(t) { e.recheck(t) }
+        .Choose { id, file, chosen } => if e.find(id) is .Some(t) { e.choose(t, file, chosen) }
         .Select(id) => { e.selected = id }
         .Quit => e.shut_down()
     }
@@ -49,7 +50,8 @@ fn Engine.insert(mut e: Engine, move source: bloodrent.meta.Source, dir: str, ad
     e.last_id += 1
     let raw = source.info_bytes.clone()
     let peers = source.peers.clone()
-    let t = Torrent.new(e.last_id, move source, dir, added, e.random.next())
+    let side = bloodrent.resume.side_file(e.state_dir, source.hash)
+    let t = Torrent.new(e.last_id, move source, dir, side, added, e.random.next())
     if !raw.is_empty() {
         t.describe(raw, e.random.next()) catch { err => { t.error = "This torrent can't be used: ${err.message()}" } }
     }
@@ -66,6 +68,7 @@ pub fn Engine.restore(mut e: Engine, move r: bloodrent.resume.Record) needs { st
     e.torrents[t].paused = r.paused
     e.torrents[t].uploaded = r.uploaded
     e.torrents[t].downloaded = r.downloaded
+    e.torrents[t].restore_places(r.places)
     if e.torrents[t].known { e.torrents[t].open_files(r.have, r.stamps) }
 }
 
@@ -78,6 +81,7 @@ fn Engine.save(mut e: Engine, t: u64) needs { std.sys.Fs } {
         uploaded: e.torrents[t].uploaded
         downloaded: e.torrents[t].downloaded
         added: e.torrents[t].added
+        places: e.torrents[t].store.places.clone()
         // Half-checked files must be checked again.
         have: if e.torrents[t].checking is .None { e.torrents[t].picker.have.bytes().to_vec() } else { [] }
         stamps: if e.torrents[t].checking is .None { e.torrents[t].store.stamps(e.torrents[t].info) } else { [] }
@@ -107,9 +111,28 @@ fn Engine.recheck(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sy
     if !e.torrents[t].known { return }
     e.leave(t)
     e.torrents[t].error = ""
-    e.torrents[t].picker = bloodrent.pieces.Picker.new(e.torrents[t].info, e.random.next())
+    e.torrents[t].forget_pieces(e.random.next())
     e.torrents[t].checking = .Some(0)
     e.torrents[t].check_anyway = true
+}
+
+/// See `Torrent.choose`. Tells the peers what we want from them now.
+fn Engine.choose(mut e: Engine, t: u64, file: Option<u64>, chosen: bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    if !e.torrents[t].known || !e.torrents[t].choose(file, chosen) { return }
+    let id = e.torrents[t].id
+    if !e.torrents[t].error.is_empty() { e.close_peers_of(id) }
+    for p in 0..e.peers.len() {
+        if e.peers[p].torrent != id || e.peers[p].dead || e.peers[p].phase != .Ready { continue }
+        let kept: Vec<bloodrent.wire.Block> = []
+        for b in e.peers[p].pending {
+            if e.torrents[t].picker.wants(b.piece.to_u64()) { kept.push(b) } else { bloodrent.wire.push_cancel(mut e.peers[p].tx, b) }
+        }
+        e.peers[p].pending = move kept
+        e.update_interest(p, t)
+        if e.is_pointless(p, t) { e.close(p) } else { e.request_blocks(p) }
+    }
+    if !e.torrents[t].is_complete() { e.torrents[t].recall_candidates() }
+    e.save(t)
 }
 
 fn Engine.remove(mut e: Engine, t: u64, delete_files: bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
@@ -120,6 +143,8 @@ fn Engine.remove(mut e: Engine, t: u64, delete_files: bool) needs { std.sys.Fs, 
     if delete_files && e.torrents[t].known {
         e.torrents[t].delete_files() catch { err => e.notices.push("Could not delete all files: ${err.kind.message()}") }
     }
+    // Without the torrent, nobody can tell what is in it.
+    e.torrents[t].store.delete_side() catch { err => e.notices.push("Could not delete all files: ${err.kind.message()}") }
     if e.torrents[t].searching { e.dht.forget(e.torrents[t].source.hash) }
     let _ = e.torrents.try_remove(t)
 }
@@ -128,9 +153,7 @@ fn Engine.remove(mut e: Engine, t: u64, delete_files: bool) needs { std.sys.Fs, 
 fn Engine.leave(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     e.close_peers_of(e.torrents[t].id)
     // We hung up, not they: whoever worked can be called again as soon as the torrent goes on.
-    for i in 0..e.torrents[t].candidates.len() {
-        if e.torrents[t].candidates[i].fails == 0 { e.torrents[t].candidates[i].next = 0 }
-    }
+    e.torrents[t].recall_candidates()
     e.torrents[t].store.close()
     // The speeds are averages, and would take seconds to run down.
     e.torrents[t].down = bloodrent.peer.Rate.new()

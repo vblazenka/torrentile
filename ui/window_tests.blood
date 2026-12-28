@@ -23,6 +23,7 @@ fn sent(mut s: State) -> str {
             .Resume(id) => "resume $id;"
             .Remove { id, delete_files } => "remove $id $delete_files;"
             .Recheck(id) => "recheck $id;"
+            .Choose { id, file, chosen } => "${if chosen { "take" } else { "leave" }} ${if file is .Some(n) { "$n" } else { "all" }} of $id;"
             .Select(id) => if id is .Some(n) { "select $n;" } else { "select none;" }
             .Quit => "quit;"
         })
@@ -284,6 +285,9 @@ test "status lines say what is going on" {
     t.status = .Seeding
     t.done = 1000
     assert t.status_text() == "1 kB · Seeding to 1 peer"
+    t.size = 0
+    t.done = 0
+    assert t.status_text() == "No files are chosen" && t.progress_text() == ""
 }
 
 test "every scene lays out cleanly at the smallest size" {
@@ -296,7 +300,7 @@ test "every scene lays out cleanly at the smallest size" {
         s.snap.torrents[0].name = long.clone()
         s.snap.detail = .Some(bloodrent.view.Detail {
             id: 1, hash: "ab", dir: long.clone(), piece_len: 1, pieces: 10, pieces_done: 4, map: [0, 255, 255, 9]
-            files: [bloodrent.view.File { path: long.clone(), size: 10, done: 1 }]
+            files: [bloodrent.view.File { index: 0, path: long.clone(), size: 10, done: 1 }]
             peers: [bloodrent.view.Peer { address: "1.2.3.4:5", client: long.clone(), permille: 10, down: 1, up: 1 }]
             trackers: [bloodrent.view.Tracker { url: long.clone(), status: long.clone() }]
         })
@@ -328,5 +332,54 @@ test "a script presses the buttons at its times, and nonsense in one is found by
     }
     for bad in ["1 select 1\nx toggle", "\n2 tab Nowhere", "#\n1 fly", "0 quit\n3 select 0", "0 quit\n4"] {
         assert (try Script.parse(bad)) is .Err(BadScript { line: 2 })
+    }
+}
+
+/// The first torrent's files, numbered from 10.
+priv fn with_files(n: u64) -> State {
+    let s = sample()
+    s.tab = .Files
+    s.selected = .Some(1)
+    let files: Vec<bloodrent.view.File> = []
+    for i in 0..n { files.push(bloodrent.view.File { index: 10 + i, path: "t/file $i", size: 10, done: 0 }) }
+    s.snap.detail = .Some(bloodrent.view.Detail { id: 1, hash: "ab", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4, files: move files })
+    s
+}
+
+test "files are taken in and left out with their boxes" {
+    provide { ui.desktop.Host.Memory } {
+        let s = with_files(3)
+        let r = Rig.open(s)
+        let table = page().child("details").child("files")
+        let second = table.child("rows").index(1).child("chosen")
+        let every = table.child("head").child("every")
+        r.press(mut s, second)
+        assert sent(mut s) == "leave 11 of 1;"
+        // The box shows it before the engine answers.
+        r.press(mut s, second)
+        assert sent(mut s) == "take 11 of 1;"
+        r.press(mut s, second)
+        r.press(mut s, every)
+        r.press(mut s, every)
+        assert sent(mut s) == "leave 11 of 1;take all of 1;leave all of 1;"
+    }
+}
+
+test "a long table shows more rows on request" {
+    provide { ui.desktop.Host.Memory } {
+        let s = with_files(1200)
+        let r = Rig.open(s)
+        let rows = page().child("details").child("files").child("rows")
+        assert r.scene.rect_of(rows.index(499)) is .Some(_) && r.scene.rect_of(rows.index(500)) is .None
+        // The button is only pressed where it can be seen.
+        s.rows = 2
+        r.show(s)
+        r.press(mut s, rows.child("rest").child("more"))
+        assert s.rows == 2 + ROWS && r.scene.rect_of(rows.index(501)) is .Some(_)
+        s.rows = 3 * ROWS
+        r.show(s)
+        assert r.scene.rect_of(rows.index(1199)) is .Some(_) && r.scene.rect_of(rows.child("rest")) is .None
+        r.press(mut s, row_of(2))
+        assert s.rows == ROWS
     }
 }

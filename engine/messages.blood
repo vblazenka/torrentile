@@ -158,7 +158,7 @@ fn Engine.on_bitfield(mut e: Engine, p: u64, t: u64, bits: [u8]) -> bool {
     !e.is_pointless(p, t)
 }
 
-/// Both sides have everything, so there is nothing to exchange.
+/// They have everything and we have all we want, so there is nothing to exchange.
 fn Engine.is_pointless(e: Engine, p: u64, t: u64) -> bool { e.torrents[t].is_complete() && e.peers[p].has.is_full() }
 
 fn Engine.on_request(mut e: Engine, p: u64, t: u64, b: bloodrent.wire.Block) -> bool {
@@ -203,6 +203,8 @@ fn Engine.finish_piece(mut e: Engine, t: u64, move piece: bloodrent.pieces.Parti
     e.use_files(t)
     if !e.torrents[t].write_piece(piece.piece, piece.data) { return e.close_peers_of(id) }
     let complete = e.torrents[t].is_complete()
+    if complete { e.torrents[t].create_empty_files() }
+    if !e.torrents[t].error.is_empty() { return e.close_peers_of(id) }
     for q in 0..e.peers.len() {
         if e.peers[q].torrent != id || e.peers[q].dead || e.peers[q].phase != .Ready { continue }
         bloodrent.wire.push_have(mut e.peers[q].tx, piece.piece)
@@ -210,8 +212,12 @@ fn Engine.finish_piece(mut e: Engine, t: u64, move piece: bloodrent.pieces.Parti
         if complete && e.peers[q].has.is_full() { e.close(q) }
     }
     if complete {
-        e.notices.push("${bloodrent.text.printable(e.torrents[t].source.name, 80)} is complete")
+        let name = bloodrent.text.printable(e.torrents[t].source.name, 80)
+        let whole = e.torrents[t].picker.have.is_full()
+        e.notices.push(if whole { "$name is complete" } else { "The files you chose of $name are complete" })
         for k in 0..e.torrents[t].trackers.len() {
+            // Trackers count complete copies.
+            if !whole { break }
             e.torrents[t].trackers[k].finished = true
             e.torrents[t].trackers[k].next = 0
         }

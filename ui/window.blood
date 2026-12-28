@@ -149,6 +149,7 @@ fn bloodrent.view.Torrent.bar_ink(t: bloodrent.view.Torrent) -> u32 {
 
 /// What the torrent is doing, in one line.
 fn bloodrent.view.Torrent.status_text(t: bloodrent.view.Torrent) -> str {
+    if t.status == .Seeding && t.size == 0 { return "No files are chosen" }
     let size = bloodrent.text.size(t.size)
     let amount = if t.size > 0 && t.done >= t.size { size.clone() } else { "${bloodrent.text.size(t.done)} of $size" }
     match t.status {

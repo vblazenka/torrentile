@@ -39,6 +39,7 @@ Escape closes the details.
 - Goes on where it stopped, and shares what it has
 - Opens `.torrent` files from Finder and magnet links from a browser. It asks before it adds a link, because
   any web page can send one.
+- Downloads only the files you tick, which you can change at any time
 - Drops peers that send bad data and moves on from peers that stop sending
 
 ## What it does not do
@@ -50,9 +51,12 @@ Escape closes the details.
 - WebTorrent (`wss://`) trackers, or HTTPS trackers that lack TLS 1.3
 - Trackers on your own network, or peers there that a link, tracker or stranger names, unless started with
   `--allow-private-trackers`
-- Speed limits, choosing single files of a torrent, or a stop at a share ratio. A finished torrent is
-  shared until you pause it or quit.
+- Speed limits, or a stop at a share ratio. A finished torrent is shared until you pause it or quit.
 - Open a link that you click within about 3 seconds of quitting, while it says goodbye to the trackers
+
+A piece can hold the end of one file and the start of the next. When you leave out one of the two, its
+share of such pieces goes to a `.parts` file beside the list of torrents, so that no unwanted file appears
+in your folder. A file that you leave out after some of it has arrived stays as it is.
 
 Your IP address is visible to trackers, the DHT and every peer, as with any BitTorrent client.
 
