@@ -1,0 +1,97 @@
+/// Shares out the pieces that players need soon. One slow or silent peer among many good ones must not hold
+/// up what everybody waits for.
+namespace bloodrent.engine
+
+/// How much later than others a peer may be. To take back what it was asked for, it has to be twice that, or
+/// requests would go back and forth.
+const SLACK: u64 = SECOND / 4
+
+/// A missing piece that a player needs soon.
+@derive(Copy)
+struct Due {
+    piece: u64
+    /// How long all peers together take to get this far, in nanoseconds. There is no point in being faster.
+    within: u64
+}
+
+/// Whether peer `p` can be relied on for torrent number `id`.
+priv fn Engine.is_helpful(e: Engine, p: u64, id: u64) -> bool {
+    let x = e.peers[p]
+    x.torrent == id && !x.dead && x.phase == .Ready && !x.chokes_us && !x.suspect && !x.snubbed
+}
+
+/// What the players of torrent `t` need soon, the most urgent first.
+fn Engine.due(e: Engine, t: u64) -> Vec<Due> {
+    let out: Vec<Due> = []
+    let picker = e.torrents[t].picker
+    if picker.urgent.is_empty() { return out }
+    let speed: u64 = 0
+    for p in 0..e.peers.len() { if e.is_helpful(p, e.torrents[t].id) { speed += e.peers[p].expected(e.now) } }
+    for s in picker.urgent {
+        if !s.soon { continue }
+        let bytes: u64 = 0
+        for piece in s.from..std.num.min(s.to, picker.have.len()) {
+            if picker.have.has(piece) || !picker.wants(piece) { continue }
+            bytes += picker.piece_size(piece)
+            if out.find_index({ d => d.piece == piece }) is .None { out.push(Due { piece, within: bytes * SECOND / std.num.max(speed, 1) }) }
+        }
+    }
+    out
+}
+
+/// The pieces of `due` that peer `p` should leave to others, since it would hold them up.
+fn Engine.better_from_others(e: Engine, p: u64, due: Vec<Due>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let x = e.peers[p]
+    let ours = x.time_for(x.pending.len() + 1, e.now)
+    let unreliable = x.suspect || x.snubbed
+    for d in due {
+        if !x.has.has(d.piece) || !unreliable && ours <= d.within + SLACK { continue }
+        let best: Option<u64> = .None
+        for q in 0..e.peers.len() {
+            if q == p || !e.is_helpful(q, x.torrent) || !e.peers[q].has.has(d.piece) { continue }
+            let theirs = e.peers[q].time_for(e.peers[q].pending.len() + 1, e.now)
+            if best is .Some(b) && b <= theirs { continue }
+            best = .Some(theirs)
+        }
+        if best is .Some(b) && (unreliable || ours > b + SLACK) { out.push(d.piece) }
+    }
+    out
+}
+
+/// Takes back what others were asked for of `due`, if peer `p` will have sent it long before them.
+fn Engine.take_over(mut e: Engine, p: u64, t: u64, due: Vec<Due>) {
+    let id = e.torrents[t].id
+    if due.is_empty() || !e.is_helpful(p, id) { return }
+    let ours = e.peers[p].time_for(e.peers[p].pending.len() + 1, e.now)
+    for q in 0..e.peers.len() {
+        if q == p || e.peers[q].torrent != id || e.peers[q].dead { continue }
+        let n = e.peers[q].pending.len()
+        if n == 0 || e.peers[q].time_for(n, e.now) <= ours + 2 * SLACK && !e.peers[q].suspect { continue }
+        for d in due {
+            if e.peers[p].has.has(d.piece) { e.take_piece(p, q, t, d, ours) }
+        }
+    }
+}
+
+/// Does that for one piece and one other peer, `q`. Peer `p` would have sent its next block in `ours`.
+priv fn Engine.take_piece(mut e: Engine, p: u64, q: u64, t: u64, d: Due, ours: u64) {
+    let now = e.now
+    let enough = std.num.max(ours, d.within) + 2 * SLACK
+    if e.torrents[t].picker.owner(d.piece) is .Some((who, missing)) {
+        if who != e.peers[q].serial { return }
+        // Peer `q` is under suspicion and has all of the piece to itself. What it sent can't be mixed with
+        // what others send, or they would come under suspicion too.
+        let blocks = missing / bloodrent.wire.BLOCK_LEN + 1
+        if e.peers[q].time_for(blocks, now) <= enough + e.peers[p].time_for(blocks, now) { return }
+        for b in e.peers[q].pending.clone() { if b.piece.to_u64() == d.piece { e.peers[q].withdraw(b, now) } }
+        return e.torrents[t].picker.discard(d.piece)
+    }
+    // Counted before anything is taken, which changes the times.
+    let late: Vec<bloodrent.wire.Block> = []
+    for i in 0..e.peers[q].pending.len() {
+        let b = e.peers[q].pending[i]
+        if b.piece.to_u64() == d.piece && e.peers[q].time_for(i + 1, now) > enough { late.push(b) }
+    }
+    for b in late { e.withdraw(q, t, b) }
+}

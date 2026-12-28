@@ -324,24 +324,24 @@ priv fn Engine.readings_of(e: Engine, t: u64) -> Vec<Reading> {
 priv fn Torrent.stretches(t: Torrent, readings: Vec<Reading>, now: u64) -> Vec<bloodrent.pieces.Stretch> {
     let out: Vec<bloodrent.pieces.Stretch> = []
     for r in readings {
-        if r.waiting != 0 { t.push_stretch(mut out, r.at, r.at + 1, r.file, now > r.waiting + 2 * SECOND) }
+        if r.waiting != 0 { t.push_stretch(mut out, r.at, r.at + 1, r.file, true, now > r.waiting + 2 * SECOND) }
     }
-    for r in readings { t.push_stretch(mut out, r.at, r.at + SOON, r.file, false) }
+    for r in readings { t.push_stretch(mut out, r.at, r.at + SOON, r.file, true, false) }
     for r in readings {
         let f = t.info.files[r.file]
-        t.push_stretch(mut out, f.offset, f.offset + EDGE, r.file, false)
-        t.push_stretch(mut out, f.offset + f.len - std.num.min(EDGE, f.len), f.offset + f.len, r.file, false)
+        t.push_stretch(mut out, f.offset, f.offset + EDGE, r.file, false, false)
+        t.push_stretch(mut out, f.offset + f.len - std.num.min(EDGE, f.len), f.offset + f.len, r.file, false, false)
     }
-    for r in readings { t.push_stretch(mut out, r.at, r.at + AHEAD, r.file, false) }
+    for r in readings { t.push_stretch(mut out, r.at, r.at + AHEAD, r.file, false, false) }
     out
 }
 
 /// Appends the pieces with the bytes from `from` to `to`, as far as they are in `file`.
-priv fn Torrent.push_stretch(t: Torrent, mut out: Vec<bloodrent.pieces.Stretch>, from: u64, to: u64, file: u64, late: bool) {
+priv fn Torrent.push_stretch(t: Torrent, mut out: Vec<bloodrent.pieces.Stretch>, from: u64, to: u64, file: u64, soon: bool, late: bool) {
     let end = std.num.min(to, t.info.files[file].offset + t.info.files[file].len)
     if from >= end { return }
     let first = from / t.info.piece_len
-    out.push(bloodrent.pieces.Stretch { from: first, to: std.num.min((end - 1) / t.info.piece_len + 1, first + MAX_STRETCH), late })
+    out.push(bloodrent.pieces.Stretch { from: first, to: std.num.min((end - 1) / t.info.piece_len + 1, first + MAX_STRETCH), soon, late })
 }
 
 /// A player starts to read torrent `t` at a new place, `r`. Takes back what we asked peers for, unless it is
@@ -351,20 +351,17 @@ fn Engine.redirect(mut e: Engine, t: u64, r: Reading) {
     let id = e.torrents[t].id
     let needed = e.torrents[t].stretches([Reading { waiting: 0, ..r }], e.now).slice(0, 1)
     for x in e.readings_of(t) {
-        if x.waiting != 0 { e.torrents[t].push_stretch(mut needed, x.at, x.at + 1, x.file, false) }
+        if x.waiting != 0 { e.torrents[t].push_stretch(mut needed, x.at, x.at + 1, x.file, true, false) }
     }
+    let ranked: Vec<(u64, u64)> = []
     for p in 0..e.peers.len() {
         if e.peers[p].dead || e.peers[p].torrent != id || e.peers[p].phase != .Ready || e.peers[p].suspect { continue }
-        let keep: Vec<bloodrent.wire.Block> = []
-        for b in std.mem.take(mut e.peers[p].pending) {
-            if needed.find_index({ s => s.contains(b.piece.to_u64()) }) is .Some(_) {
-                keep.push(b)
-            } else {
-                bloodrent.wire.push_cancel(mut e.peers[p].tx, b)
-                e.torrents[t].picker.release(b)
-            }
+        for b in e.peers[p].pending.clone() {
+            if needed.find_index({ s => s.contains(b.piece.to_u64()) }) is .None { e.withdraw(p, t, b) }
         }
-        e.peers[p].pending = move keep
-        e.request_blocks(p)
+        ranked.push((e.peers[p].expected(e.now), p))
     }
+    // The fastest get the most urgent.
+    ranked.sort_by({ a, b => b.0.cmp(a.0) })
+    for (_, p) in ranked { e.request_blocks(p) }
 }

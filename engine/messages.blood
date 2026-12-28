@@ -171,13 +171,15 @@ fn Engine.on_request(mut e: Engine, p: u64, t: u64, b: bloodrent.wire.Block) -> 
 }
 
 fn Engine.on_block(mut e: Engine, p: u64, t: u64, b: bloodrent.wire.Block, data: [u8]) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
-    e.peers[p].pending.retain({ x => x != b })
+    let withdrawn = e.peers[p].arrived(b)
     e.peers[p].progress = e.now
     e.peers[p].snubbed = false
     e.peers[p].down.add(data.len())
     e.torrents[t].down.add(data.len())
     if !e.torrents[t].can_transfer() { return true }
     if e.peers[p].suspect && !e.torrents[t].picker.is_alone(b.piece.to_u64(), e.peers[p].serial) { return true }
+    // Taken back too late. It would be a waste not to keep it.
+    if withdrawn { e.torrents[t].picker.expect(b.piece.to_u64()) }
     let result = e.torrents[t].picker.receive(b, data, e.peers[p].serial)
     if result is .Unwanted { return true }
     e.torrents[t].downloaded += data.len()
@@ -192,8 +194,7 @@ fn Engine.on_block(mut e: Engine, p: u64, t: u64, b: bloodrent.wire.Block, data:
 fn Engine.cancel_elsewhere(mut e: Engine, p: u64, b: bloodrent.wire.Block) {
     for q in 0..e.peers.len() {
         if q == p || e.peers[q].dead || e.peers[q].torrent != e.peers[p].torrent || !e.peers[q].pending.contains(b) { continue }
-        e.peers[q].pending.retain({ x => x != b })
-        bloodrent.wire.push_cancel(mut e.peers[q].tx, b)
+        e.peers[q].withdraw(b, e.now)
     }
 }
 
@@ -254,25 +255,19 @@ fn Engine.update_interest(mut e: Engine, p: u64, t: u64) {
 fn Engine.request_blocks(mut e: Engine, p: u64) {
     if e.peers[p].dead || e.peers[p].phase != .Ready || e.peers[p].chokes_us || !e.peers[p].we_want { return }
     let .Some(t) = e.find(e.peers[p].torrent) else { return }
-    let depth = e.peers[p].pipeline()
-    let held = e.peers[p].pending.len()
-    // Topped up in batches, so that not every block that arrives searches for one more.
-    if held > depth * 3 / 4 || !e.torrents[t].can_transfer() { return }
+    if !e.torrents[t].can_transfer() { return }
+    let room = e.peers[p].room(e.now, !e.torrents[t].picker.urgent.is_empty())
+    if room == 0 { return }
+    let due = e.due(t)
+    e.take_over(p, t, due)
+    let avoid = e.better_from_others(p, due)
     let blocks: Vec<bloodrent.wire.Block> = []
     if e.peers[p].suspect {
-        e.torrents[t].picker.pick_alone(e.peers[p].has, depth - held, e.peers[p].serial, mut blocks)
+        e.torrents[t].picker.pick_alone(e.peers[p].has, room, e.peers[p].serial, mut blocks, avoid)
     } else {
-        e.torrents[t].picker.pick(e.peers[p].has, depth - held, e.peers[p].pending, mut blocks)
+        e.torrents[t].picker.pick(e.peers[p].has, room, e.peers[p].pending, mut blocks, avoid)
     }
-    if blocks.is_empty() { return }
-    if held == 0 {
-        e.peers[p].progress = e.now
-        e.peers[p].started = e.now
-    }
-    for b in blocks {
-        bloodrent.wire.push_request(mut e.peers[p].tx, b)
-        e.peers[p].pending.push(b)
-    }
+    for b in blocks { e.peers[p].ask(b, e.now) }
 }
 
 fn Engine.on_extension_handshake(mut e: Engine, p: u64, t: u64, payload: [u8]) {

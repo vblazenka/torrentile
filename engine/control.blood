@@ -142,11 +142,9 @@ fn Engine.want_again(mut e: Engine, t: u64) needs { std.sys.Net, std.sys.Poll } 
     let id = e.torrents[t].id
     for p in 0..e.peers.len() {
         if e.peers[p].torrent != id || e.peers[p].dead || e.peers[p].phase != .Ready { continue }
-        let kept: Vec<bloodrent.wire.Block> = []
-        for b in e.peers[p].pending {
-            if e.torrents[t].picker.wants(b.piece.to_u64()) { kept.push(b) } else { bloodrent.wire.push_cancel(mut e.peers[p].tx, b) }
+        for b in e.peers[p].pending.clone() {
+            if !e.torrents[t].picker.wants(b.piece.to_u64()) { e.peers[p].withdraw(b, e.now) }
         }
-        e.peers[p].pending = move kept
         e.update_interest(p, t)
         if e.is_pointless(p, t) { e.close(p) } else { e.request_blocks(p) }
     }
