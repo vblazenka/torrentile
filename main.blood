@@ -92,7 +92,7 @@ pub fn main() -> u8 {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio
         std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live
-        bloodrent.engine.Names.Live, bloodrent.opened.Sys, http.DnsLookup, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live
+        bloodrent.engine.Names.Live, bloodrent.opened.Sys, bloodrent.ui.Opener.Live, http.DnsLookup, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live
         std.os.Libc, std.tasks.PoolTasks
     } {
         let home = std.sys.Env.var("HOME") ?? "."
@@ -129,7 +129,7 @@ fn load_script(path: Option<str>) -> bloodrent.ui.Script needs { std.sys.Fs } fa
     bloodrent.ui.Script.parse(text) catch { bloodrent.ui.BadScript { line } => fail BadUsage { message: "line $line of $p makes no sense" } }
 }
 
-fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 needs { bloodrent.engine.Names, bloodrent.opened.Sys, http.Client, ui.WindowHost, ui.desktop.Host, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 needs { bloodrent.engine.Names, bloodrent.opened.Sys, bloodrent.ui.Opener, http.Client, ui.WindowHost, ui.desktop.Host, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
     // A peer that hangs up must not end the program.
     std.sys.Process.ignore_sigpipe()
     let wanted = options.dir ?? bloodrent.resume.load_folder(options.state) ?? std.path.join(home, "Downloads")
@@ -153,8 +153,9 @@ fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 need
         let engine = fork { session.run_engine(options.state, seed, network) }
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..WORKERS { workers.push_linear(fork { session.run_jobs(options.private_trackers) }) }
+        workers.push_linear(fork { open_players(session) })
         for what in options.add { session.send(.Add { what: absolute(what), dir: dir.clone() }) }
-        if options.window { show_window(session, options.state, dir, home, move script) } else { show_progress(session, options) }
+        if options.window { show_window(session, options.state, dir, move script) } else { show_progress(session, options) }
         session.send(.Quit)
         std.tasks.Task.join_ok(move engine)
         // Everything is saved. The next start needn't wait for the trackers.
@@ -175,8 +176,13 @@ fn absolute(what: str) -> str needs { std.sys.Fs } {
     if what.starts_with("magnet:") { what.clone() } else { std.sys.Fs.resolve(what) catch { std.sys.IoError { .. } => what.clone() } }
 }
 
+/// A thread that opens files in players. The window can't wait for that.
+fn open_players(session: bloodrent.session.Session) needs { bloodrent.ui.Opener } {
+    while session.next_to_play() is .Some(address) { session.played(bloodrent.ui.open_player(address)) }
+}
+
 /// Runs the window until the user closes it.
-fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, home: str, move script: bloodrent.ui.Script) needs { bloodrent.opened.Sys, std.sys.Clock, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.desktop.Host } {
+fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, move script: bloodrent.ui.Script) needs { bloodrent.opened.Sys, std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
     bloodrent.opened.listen()
     let runner = ui.app.Runner.open<ui.app.Main, bloodrent.ui.Msg>()
     defer runner.close()
@@ -206,7 +212,8 @@ fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, hom
             bloodrent.resume.save_folder(state_dir, s.download_dir) catch { e => s.notify("The folder will be forgotten when you quit: ${e.kind.message()}") }
         }
         for c in std.mem.take(mut s.outbox) { session.send(c.clone()) }
-        s.play_wanted(home)
+        // After those, since a paused torrent has to go on first.
+        for address in std.mem.take(mut s.to_play) { session.play(address) }
     }) {}
 }
 

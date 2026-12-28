@@ -73,7 +73,7 @@ pub struct State {
     pub snap: bloodrent.view.Snapshot
     /// What the user asked for since the caller last emptied it.
     pub outbox: Vec<bloodrent.view.Command>
-    /// Addresses of files to open in a player; see `play_wanted`.
+    /// Addresses of files to open in a player. The caller of `on` does that after passing on `outbox`.
     pub to_play: Vec<str> = []
     /// Where new torrents go.
     pub download_dir: str
@@ -200,23 +200,22 @@ priv fn State.choose_file(mut s: State, id: u64, file: Option<u64>, chosen: bool
     }
 }
 
-/// Plays what is at `address`. A paused torrent goes on, unless it is complete already, and a file that was
-/// left out is taken in.
+/// Plays the file at `address`. Unless all of it is here, a paused torrent goes on, and a file that was left
+/// out is taken in.
 priv fn State.play(mut s: State, id: u64, address: str) {
     let .Some(t) = s.find(id) else { return }
-    let missing = t.done < t.size
-    let left_out: Option<u64> = .None
-    if s.snap.detail is .Some(d) && d.id == id && d.files.find_index({ f => f.address == address && !f.chosen }) is .Some(i) {
-        left_out = .Some(d.files[i].index)
-        missing = true
+    let .Some(d) = s.snap.detail else { return }
+    let .Some(i) = d.files.find_index({ f => f.address == address }) else { return }
+    let f = d.files[i].clone()
+    if f.done < f.size {
+        if t.status == .Failed {
+            s.notify("This torrent has stopped: ${t.error}")
+            return
+        }
+        let paused = t.status == .Paused
+        if !f.chosen { s.choose_file(id, .Some(f.index), true) }
+        if paused { s.outbox.push(.Resume(id)) }
     }
-    if t.status == .Failed && missing {
-        s.notify("This torrent has stopped: ${t.error}")
-        return
-    }
-    let wake = t.status == .Paused && missing
-    if left_out is .Some(_) { s.choose_file(id, left_out, true) }
-    if wake { s.outbox.push(.Resume(id)) }
     s.to_play.push(address.clone())
 }
 

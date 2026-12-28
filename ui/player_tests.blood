@@ -3,33 +3,34 @@ namespace bloodrent.ui
 const FILM: str = "http://127.0.0.1:7/s/1/0/film.mp4"
 const RAW: str = "http://127.0.0.1:7/s/1/0/film.mkv"
 
+/// A Mac with some programs. Takes only commands that it knows.
+layer Opener.Mac(programs: Vec<str>, slow: str): Opener {
+    fn open(args: Vec<str>) -> Opening {
+        let known = args.len() == 3 && args[0] == "-b" && args[2].starts_with("http://127.0.0.1:7/")
+        if known && args[1] == slow { return .Slow }
+        if known && programs.contains(args[1]) || args == [FILM] && programs.contains("browser") { .Opened } else { .Refused }
+    }
+}
+
 test "browsers get only what they can play" {
     for good in [FILM, "a.webm", "a.mp3", "a.MOV"] { assert plays_in_browser(good) }
     for bad in [RAW, "a.avi", "a.txt", ""] { assert !plays_in_browser(bad) }
 }
 
 test "a file opens in an installed player, else in the browser if that can play it" {
-    provide { std.sys.MemFs, std.sys.Process.Test, ui.desktop.Host.Memory } {
-        let s = State.new("/dl")
-        s.to_play = [FILM, RAW]
-        s.play_wanted("/home")
-        assert ui.desktop.MemoryDesktopCtrl.opened_urls() == [FILM]
-        assert s.notices.len() == 1 && s.notices[0].text.contains("Install VLC or IINA") && s.to_play.is_empty()
-        std.sys.Fs.make_dir_all("/home/Applications/IINA.app")?
-        std.sys.Fs.make_dir_all("/Applications/VLC.app")?
-        assert installed_players("/home") == ["/Applications/VLC.app", "/home/Applications/IINA.app"]
-        s.to_play = [FILM, RAW]
-        s.play_wanted("/home")
-        assert ui.desktop.MemoryDesktopCtrl.opened_urls().len() == 1 && s.notices.len() == 1
+    for player in ["org.videolan.vlc", "com.colliderli.iina"] {
+        let programs: Vec<str> = [player.clone()]
+        provide { Opener.Mac(programs, "") } { assert open_player(FILM) == "" && open_player(RAW) == "" }
     }
+    let programs: Vec<str> = ["browser"]
+    provide { Opener.Mac(programs, "") } {
+        assert open_player(FILM) == "" && open_player(RAW).contains("Install VLC or IINA")
+    }
+    let nothing: Vec<str> = []
+    provide { Opener.Mac(nothing, "") } { assert open_player(FILM) == "The browser could not be opened" }
 }
 
-test "a browser that doesn't open is explained" {
-    provide { std.sys.MemFs, std.sys.Process.Test, ui.desktop.Host.Memory } {
-        let s = State.new("/dl")
-        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Failed { message: "no browser" }))
-        s.to_play = [FILM]
-        s.play_wanted("/home")
-        assert s.notices.len() == 1 && s.notices[0].text == "The browser could not be opened: no browser"
-    }
+test "a player that is slow to open is not followed by another" {
+    let programs: Vec<str> = ["com.colliderli.iina", "browser"]
+    provide { Opener.Mac(programs, "org.videolan.vlc") } { assert open_player(FILM) == "VLC takes long to open" }
 }

@@ -14,8 +14,10 @@ enum Reply {
 struct Board {
     commands: Vec<bloodrent.view.Command> = []
     replies: Vec<Reply> = []
+    /// What to tell the user besides what the engine says.
+    notices: Vec<str> = []
     snapshot: Option<bloodrent.view.Snapshot> = .None
-    /// Jobs that are queued or running.
+    /// Jobs and files to play that are queued or being worked on.
     working: u64 = 0
 }
 
@@ -24,6 +26,8 @@ pub struct Session {
     // `with_mutex` copies its value in and out; a `Vec` keeps that to a few words.
     board: std.sync.Shared<std.sync.Mutex<Vec<Board>>>
     jobs: std.sync.Channel<bloodrent.engine.Job>
+    /// Addresses of files to open in a player.
+    to_play: std.sync.Channel<str>
     /// Carries the poller to the engine's thread.
     poller: std.sync.Channel<std.sys.Poller>
     waker: std.sys.Waker
@@ -34,13 +38,14 @@ pub fn Session.open() -> Session needs { std.sys.Poll } fails { std.sys.IoError 
     let waker = poller.waker(std.sys.WAKE_TOKEN)?
     let handover = std.sync.Channel.new<std.sys.Poller>(1)
     let _ = handover.send(move poller)
-    Session { board: std.sync.Shared.new_mutex<Vec<Board>>([Board {}]), jobs: std.sync.Channel.unbounded<bloodrent.engine.Job>(), poller: move handover, waker: move waker }
+    Session { board: std.sync.Shared.new_mutex<Vec<Board>>([Board {}]), jobs: std.sync.Channel.unbounded<bloodrent.engine.Job>(), to_play: std.sync.Channel.unbounded<str>(), poller: move handover, waker: move waker }
 }
 
 pub fn Session.release(move s: Session) {
-    let Session { board, jobs, poller, waker } = move s
+    let Session { board, jobs, to_play, poller, waker } = move s
     std.sync.Shared.release_mutex(move board)
     std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move to_play)
     std.sync.Channel.release(move poller)
     std.sys.Waker.release(move waker)
 }
@@ -53,15 +58,45 @@ pub fn Session.send(s: Session, move command: bloodrent.view.Command) {
 
 /// The newest snapshot, if there is one since the last call.
 pub fn Session.latest(s: Session) -> Option<bloodrent.view.Snapshot> {
-    std.sync.Shared.with_mutex(s.board, { mut b => std.mem.take(mut b[0].snapshot) })
+    std.sync.Shared.with_mutex(s.board, { mut b =>
+        let snapshot = std.mem.take(mut b[0].snapshot)
+        if move snapshot is .Some(found) {
+            let snap = move found
+            for n in std.mem.take(mut b[0].notices) { snap.notices.push(n.clone()) }
+            return .Some(move snap)
+        }
+        .None
+    })
+}
+
+/// Opens the file at `address` in a player, soon.
+pub fn Session.play(s: Session, address: str) {
+    std.sync.Shared.with_mutex(s.board, { mut b => b[0].working += 1 })
+    let _ = s.to_play.send(address.clone())
+}
+
+/// Waits for the next address to open. `.None` when there will be no more.
+pub fn Session.next_to_play(s: Session) -> Option<str> {
+    .Some(s.to_play.recv() catch { std.sync.ChannelClosed { .. } => return .None })
+}
+
+/// Notes that it was opened, or else why not.
+pub fn Session.played(s: Session, problem: str) {
+    std.sync.Shared.with_mutex(s.board, { mut b =>
+        b[0].working -= 1
+        if !problem.is_empty() { b[0].notices.push(problem.clone()) }
+    })
 }
 
 pub fn Session.is_working(s: Session) -> bool {
     std.sync.Shared.with_mutex(s.board, { mut b => b[0].working > 0 })
 }
 
-/// Ends the `run_jobs` tasks once the queue is empty.
-pub fn Session.stop_jobs(s: Session) { s.jobs.close() }
+/// Ends the `run_jobs` tasks and `next_to_play` once their queues are empty.
+pub fn Session.stop_jobs(s: Session) {
+    s.jobs.close()
+    s.to_play.close()
+}
 
 /// How the engine may use the network.
 pub struct Network {
