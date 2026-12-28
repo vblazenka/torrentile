@@ -5,7 +5,7 @@ priv fn torrent(id: u64, status: bloodrent.view.Status) -> bloodrent.view.Torren
 }
 
 /// One torrent in each state but `Checking`, numbered from 1.
-priv fn sample() -> State {
+fn sample() -> State {
     let s = State.new("/dl")
     s.receive(bloodrent.view.Snapshot {
         torrents: [torrent(1, .Downloading), torrent(2, .Seeding), torrent(3, .Paused), torrent(4, .Failed), torrent(5, .FetchingInfo)]
@@ -14,7 +14,7 @@ priv fn sample() -> State {
 }
 
 /// The commands since the last call, in words.
-priv fn sent(mut s: State) -> str {
+fn sent(mut s: State) -> str {
     let out = ""
     for c in s.outbox {
         out.push(match c {
@@ -32,15 +32,15 @@ priv fn sent(mut s: State) -> str {
 }
 
 /// The window with nobody watching: input goes through layout and hit testing as on screen.
-priv struct Rig { scene: ui.Scene<Msg>, shell: ui.FakeShell }
+struct Rig { scene: ui.Scene<Msg>, shell: ui.FakeShell }
 
-priv fn Rig.open(s: State) -> Rig {
+fn Rig.open(s: State) -> Rig {
     let r = Rig { scene: ui.Scene.open<Msg>(2048, 980.0, 640.0), shell: ui.FakeShell {} }
     r.show(s)
     r
 }
 
-priv fn Rig.show(mut r: Rig, s: State) {
+fn Rig.show(mut r: Rig, s: State) {
     r.scene.invalidate()
     let _ = r.scene.step_with(s, mut r.shell, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
 }
@@ -50,7 +50,7 @@ priv struct Seen { state: State, caused: Vec<Msg> = [] }
 
 /// Sends one input and handles the messages it causes. `Scene.input_with` cannot call `on` itself,
 /// because `on` needs the desktop.
-priv fn Rig.input(mut r: Rig, mut s: State, input: ui.Input) needs { ui.desktop.Host } {
+fn Rig.input(mut r: Rig, mut s: State, input: ui.Input) needs { ui.desktop.Host } {
     let seen = Seen { state: s.clone() }
     r.scene.input_with(mut seen, input, { a, mut v => draw(ui.app.MAIN, a.state, mut v) }, { mut a, move m, move cmds =>
         a.caused.push(move m)
@@ -61,13 +61,13 @@ priv fn Rig.input(mut r: Rig, mut s: State, input: ui.Input) needs { ui.desktop.
     r.show(s)
 }
 
-priv fn Rig.press(mut r: Rig, mut s: State, id: ui.Id) needs { ui.desktop.Host } { r.input(mut s, .Activate { id }) }
+fn Rig.press(mut r: Rig, mut s: State, id: ui.Id) needs { ui.desktop.Host } { r.input(mut s, .Activate { id }) }
 
-priv fn Rig.key(mut r: Rig, mut s: State, key: ui.KeyIn) needs { ui.desktop.Host } { r.input(mut s, .Key { key }) }
+fn Rig.key(mut r: Rig, mut s: State, key: ui.KeyIn) needs { ui.desktop.Host } { r.input(mut s, .Key { key }) }
 
 priv fn page() -> ui.Id { ui.key("root").child("page") }
 
-priv fn row_of(id: u64) -> ui.Id { page().child("list").index(id) }
+fn row_of(id: u64) -> ui.Id { page().child("list").index(id) }
 
 test "each action on a torrent sends its command" {
     provide { ui.desktop.Host.Memory } {

@@ -1,0 +1,68 @@
+/// Links that a browser hands us, and the question whether to add them.
+namespace bloodrent.ui
+
+/// More links than this don't wait for an answer.
+const MAX_OFFERS: u64 = 20
+/// How many names the question lists.
+priv const MAX_NAMES: u64 = 6
+
+/// A magnet link that someone, maybe a web page on its own, wants added.
+pub struct Offer {
+    pub link: str
+    pub name: str
+}
+
+/// Takes what other programs asked us to open. Whoever opens a file in Finder means it, so files are
+/// added directly.
+fn State.opened(mut s: State, items: Vec<bloodrent.opened.Item>) {
+    let links: Vec<Offer> = []
+    let refused = false
+    for item in items {
+        match item {
+            .File(path) => s.add(path)
+            .Refused => { refused = true }
+            .Link(text) => {
+                let link = if std.text.ascii_lower_str(text).starts_with("magnet:?") { "magnet:?${text[8..]}" } else { text.clone() }
+                let source = bloodrent.meta.parse_magnet(link) catch { e => {
+                    s.notify("A link could not be used: ${e.message()}")
+                    continue
+                } }
+                if links.find_index({ x => x.link == link }) is .Some(_) || s.later.find_index({ x => x.link == link }) is .Some(_) { continue }
+                if s.offers.len() + s.later.len() + links.len() >= MAX_OFFERS { refused = true } else { links.push(Offer { link: move link, name: bloodrent.text.printable(source.name, 200) }) }
+            }
+        }
+    }
+    if refused { s.notify("Something was not opened: too much at once, or too long") }
+    // The answer must only be about what the question showed.
+    if s.offers.is_empty() { s.offers = move links } else { for x in move links { s.later.push(move x) } }
+}
+
+/// The user's answer to the question. Links that came meanwhile are asked about next.
+fn State.answer(mut s: State, yes: bool) {
+    let next = std.mem.take(mut s.later)
+    for x in std.mem.replace(mut s.offers, move next) {
+        if yes { s.add(x.link) }
+    }
+}
+
+fn offers_dialog(mut v: ui.View<Msg>, s: State, look: Look) {
+    let n = s.offers.len()
+    dialog(mut v, "offers", if n == 1 { "Add this torrent?" } else { "Add these $n torrents?" }) { mut v =>
+        v.col("names", ui.Box { gap: 4.0 }) { mut v =>
+            for i in 0..std.num.min(n, MAX_NAMES) {
+                v.row_ix(i, ui.Box {}) { mut v => line(mut v, "name", s.offers[i].name, .Fill, LINE, look.body) }
+            }
+            if n > MAX_NAMES { line(mut v, "rest", "and ${n - MAX_NAMES} more", .Fill, LINE, look.muted) }
+        }
+        let them = if n == 1 { "it" } else { "them" }
+        v.text_box("text", "Another program, such as your browser, wants to add $them. The download starts right away and goes to this folder:", .Fill, .Hug, look.muted)
+        line(mut v, "folder", s.download_dir, .Fill, LINE, look.body)
+        v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
+        // Return only works on a focused button: a page could choose the moment when it is pressed.
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            v.space()
+            answer(mut v, "cancel", "Cancel", .Plain, .Dismiss)
+            answer(mut v, "add", "Add", .Primary, .AddOffered)
+        }
+    }
+}

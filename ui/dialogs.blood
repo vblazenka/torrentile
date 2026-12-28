@@ -1,10 +1,10 @@
-/// The question asked before a torrent is removed.
+/// The frame of every question, and the one asked before a torrent is removed.
 namespace bloodrent.ui
 
-/// Return keeps the files, so that nothing is deleted by reflex.
-fn removal_dialog(mut v: ui.View<Msg>, r: Removal, look: Look) {
+/// A question in the middle of the window, which has the mouse and the keyboard to itself.
+fn dialog(mut v: ui.View<Msg>, key: str, title: str, content: |mut ui.View<Msg>| -> ()) {
     let scrim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.srgb(0, 0, 0, 0.55)) })
-    v.stack("removal", ui.Box { h: .Fill, style: scrim }) { mut v =>
+    v.stack(key, ui.Box { h: .Fill, style: scrim }) { mut v =>
         v.rect("backdrop", ui.Box { h: .Fill })
         v.on_click(.Dismiss)
         v.decorative()
@@ -20,29 +20,36 @@ fn removal_dialog(mut v: ui.View<Msg>, r: Removal, look: Look) {
                 shadow_dy: 12.0
                 shadow_alpha: 0.5
             })
-            let title = v.style(text_style(15.0, ui.FACE_SEMIBOLD, .Left, INK))
+            let big = v.style(text_style(15.0, ui.FACE_SEMIBOLD, .Left, INK))
             v.col("panel", ui.Box { w: .Fixed { pt: 440.0 }, gap: 8.0, style: panel }) { mut v =>
                 v.describe_dialog()
                 v.key(.Escape, ui.Mods {}, .Dismiss)
-                v.key(.Enter, ui.Mods {}, .Remove { delete_files: false })
-                v.text("title", "Remove this torrent?", title)
-                line(mut v, "name", r.name, .Fill, LINE, look.body)
-                v.text_box("text", "The files you downloaded stay on disk unless you delete them too.", .Fill, .Hug, look.muted)
-                v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
-                v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-                    answer(mut v, "delete", "Delete files too", .Danger, .Remove { delete_files: true })
-                    v.space()
-                    answer(mut v, "cancel", "Cancel", .Plain, .Dismiss)
-                    answer(mut v, "keep", "Remove, keep files", .Primary, .Remove { delete_files: false })
-                }
+                v.text("title", title, big)
+                content(mut v)
             }
+        }
+    }
+}
+
+/// Return keeps the files, so that nothing is deleted by reflex.
+fn removal_dialog(mut v: ui.View<Msg>, r: Removal, look: Look) {
+    dialog(mut v, "removal", "Remove this torrent?") { mut v =>
+        v.key(.Enter, ui.Mods {}, .Remove { delete_files: false })
+        line(mut v, "name", r.name, .Fill, LINE, look.body)
+        v.text_box("text", "The files you downloaded stay on disk unless you delete them too.", .Fill, .Hug, look.muted)
+        v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
+        v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
+            answer(mut v, "delete", "Delete files too", .Danger, .Remove { delete_files: true })
+            v.space()
+            answer(mut v, "cancel", "Cancel", .Plain, .Dismiss)
+            answer(mut v, "keep", "Remove, keep files", .Primary, .Remove { delete_files: false })
         }
     }
 }
 
 /// A button that Return presses while it has the focus. The dialog's own Return would win otherwise,
 /// and remove the torrent from a focused Cancel.
-priv fn answer(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, move msg: Msg) {
+fn answer(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, move msg: Msg) {
     button(mut v, key, label, tone, msg.clone())
     v.on_key(.Enter, ui.Mods {}, move msg)
 }

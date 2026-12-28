@@ -10,6 +10,7 @@ namespace bloodrent.ui
 ///     9 toggle          pauses or resumes the selected torrent
 ///     9 recheck         checks its files
 ///     9 ask-remove      opens the question; then `remove`, `delete` (the files too) or `dismiss`
+///     9 add-offered     says yes to the links a browser sent; `dismiss` says no
 ///     20 quit
 pub struct Script {
     priv steps: Vec<Step> = []
@@ -28,6 +29,7 @@ priv enum Act {
     Recheck
     AskRemove
     Remove { delete_files: bool }
+    AddOffered
     Dismiss
     Quit
 }
@@ -80,6 +82,7 @@ priv fn act_of(name: str, value: str) -> Option<Act> {
         "ask-remove" => .Some(.AskRemove)
         "remove" => .Some(.Remove { delete_files: false })
         "delete" => .Some(.Remove { delete_files: true })
+        "add-offered" => .Some(.AddOffered)
         "dismiss" => .Some(.Dismiss)
         "quit" => .Some(.Quit)
         _ => .None
@@ -112,6 +115,7 @@ priv fn State.act(mut s: State, act: Act, mut cmds: ui.Cmds<Msg>) needs { ui.des
         .Recheck => if s.selected is .Some(id) { on(mut s, .Recheck(id), mut cmds) }
         .AskRemove => on(mut s, .AskRemoveSelected, mut cmds)
         .Remove { delete_files } => on(mut s, .Remove { delete_files }, mut cmds)
+        .AddOffered => on(mut s, .AddOffered, mut cmds)
         .Dismiss => on(mut s, .Dismiss, mut cmds)
         .Quit => cmds.quit()
     }

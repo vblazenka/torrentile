@@ -1,0 +1,132 @@
+namespace bloodrent.ui
+
+const HASH: str = "a9993e364706816aba3e25717850c26c9cd0d89d"
+
+fn link(name: str) -> bloodrent.opened.Item { .Link("magnet:?xt=urn:btih:$HASH&dn=$name") }
+
+/// What the engine would be asked to add.
+fn added(mut s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in s.outbox { if c is .Add { what, .. } { out.push(what.clone()) } }
+    s.outbox.clear()
+    out
+}
+
+test "files from Finder are added at once, links only after a yes" {
+    provide { ui.desktop.Host.Memory } {
+        let s = State.new("/dl")
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Opened([.File("/a.torrent"), link("one"), .File("/b.torrent"), link("two")]), mut cmds)
+        assert added(mut s) == ["/a.torrent", "/b.torrent"]
+        assert s.offers.len() == 2 && s.offers[0].name == "one"
+        on(mut s, .AddOffered, mut cmds)
+        assert added(mut s).len() == 2 && s.offers.is_empty()
+        on(mut s, .Opened([link("three")]), mut cmds)
+        on(mut s, .Dismiss, mut cmds)
+        assert added(mut s).is_empty() && s.offers.is_empty()
+    }
+}
+
+test "a link that comes while the question is open is not part of the answer" {
+    provide { ui.desktop.Host.Memory } {
+        let s = State.new("/dl")
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Opened([link("seen")]), mut cmds)
+        on(mut s, .Opened([link("unseen"), link("seen")]), mut cmds)
+        assert s.offers.len() == 1
+        on(mut s, .AddOffered, mut cmds)
+        assert added(mut s) == ["magnet:?xt=urn:btih:$HASH&dn=seen"]
+        assert s.offers.len() == 2 && s.offers[0].name == "unseen"
+        on(mut s, .Dismiss, mut cmds)
+        assert s.offers.is_empty()
+    }
+}
+
+test "a page that sends links without end gets nowhere" {
+    provide { ui.desktop.Host.Memory } {
+        let s = State.new("/dl")
+        let cmds = ui.Cmds.new<Msg>()
+        for i in 0..200u64 { on(mut s, .Opened([link("n$i"), link("n$i")]), mut cmds) }
+        let questions: u64 = 0
+        let seen: u64 = 0
+        while !s.offers.is_empty() {
+            questions += 1
+            seen += s.offers.len()
+            on(mut s, .Dismiss, mut cmds)
+        }
+        assert questions == 2 && seen == MAX_OFFERS && s.notices.len() == 1
+    }
+}
+
+test "links that are no use are explained, and names can't disguise themselves" {
+    provide { ui.desktop.Host.Memory } {
+        let s = State.new("/dl")
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Opened([.Link("magnet:?dn=x"), .Link("https://example.com/"), .Link("é"), .Link("")]), mut cmds)
+        // No hash, and no magnet link: two messages.
+        assert s.offers.is_empty() && s.notices.len() == 2 && s.outbox.is_empty()
+        on(mut s, .Opened([.Refused]), mut cmds)
+        assert s.notices.len() == 3
+        // Schemes may be written in capitals. U+202E would turn the rest of the line around.
+        on(mut s, .Opened([.Link("MAGNET:?xt=urn:btih:$HASH&dn=a%E2%80%AEb%0Ac")]), mut cmds)
+        assert s.offers[0].link.starts_with("magnet:?") && !s.offers[0].name.contains("\u{202e}") && !s.offers[0].name.contains("\n")
+    }
+}
+
+test "the question about links is answered with its buttons, never with Return" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        let r = Rig.open(s)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Opened([link("one")]), mut cmds)
+        r.show(s)
+        for key in [ui.KeyIn.Enter, ui.KeyIn.Space, ui.KeyIn.Down] { r.key(mut s, key) }
+        assert s.offers.len() == 1 && s.selected is .None && sent(mut s) == ""
+        let buttons = ui.key("root").child("offers").child("center").child("panel").child("buttons")
+        r.press(mut s, buttons.child("add"))
+        assert s.offers.is_empty() && added(mut s).len() == 1
+        on(mut s, .Opened([link("two")]), mut cmds)
+        r.show(s)
+        r.key(mut s, .Escape)
+        assert s.offers.is_empty() && added(mut s).is_empty()
+    }
+}
+
+test "one question at a time" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        let r = Rig.open(s)
+        r.press(mut s, row_of(2))
+        r.key(mut s, .Backspace)
+        let _ = sent(mut s)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Opened([link("one")]), mut cmds)
+        r.show(s)
+        assert r.scene.rect_of(ui.key("root").child("offers")) is .None
+        r.key(mut s, .Escape)
+        assert s.removing is .None && s.offers.len() == 1
+        assert r.scene.rect_of(ui.key("root").child("offers")) is .Some(_)
+    }
+}
+
+test "the question fits the smallest window, whatever the names" {
+    provide { ui.desktop.Host.Memory } {
+        let long = ""
+        for _ in 0..60u64 { long.push("long+name+") }
+        let s = State.new("/$long")
+        let cmds = ui.Cmds.new<Msg>()
+        for i in 0..MAX_OFFERS { on(mut s, .Opened([link("$i$long")]), mut cmds) }
+        on(mut s, .Dismiss, mut cmds)
+        assert s.offers.len() == MAX_OFFERS - 1
+        let scene = ui.Scene.open<Msg>(2048, MIN_W, MIN_H)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
+        let panel = ui.key("root").child("offers").child("center").child("panel")
+        let .Some(frame) = scene.rect_of(panel) else { fail std.NotFound {} }
+        assert frame.x >= 0.0 && frame.y >= 0.0 && frame.x + frame.w <= MIN_W && frame.y + frame.h <= MIN_H
+        for id in [panel.child("folder"), panel.child("buttons").child("cancel"), panel.child("buttons").child("add")] {
+            let .Some(at) = scene.rect_of(id) else { fail std.NotFound {} }
+            assert at.w > 0.0 && at.x >= frame.x && at.x + at.w <= frame.x + frame.w && at.y + at.h <= frame.y + frame.h
+        }
+    }
+}

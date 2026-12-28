@@ -28,6 +28,10 @@ pub enum Msg {
     AskRemove(u64)
     AskRemoveSelected
     Remove { delete_files: bool }
+    /// Finder or a browser wants these opened.
+    Opened(Vec<bloodrent.opened.Item>)
+    /// Adds the links the user was asked about.
+    AddOffered
     /// Closes the dialog if one is open, and the details otherwise.
     Dismiss
 }
@@ -68,6 +72,9 @@ pub struct State {
     pub tab: Tab = .Overview
     pub link: str = ""
     pub removing: Option<Removal> = .None
+    /// The links the user is being asked about, and those that came since.
+    pub offers: Vec<Offer> = []
+    later: Vec<Offer> = []
     pub notices: Vec<Notice> = []
     pub history: Vec<History> = []
     pub script: Script = Script.new()
@@ -165,7 +172,7 @@ priv fn State.ask_remove(mut s: State, id: u64) {
     s.removing = .Some(Removal { id, name: t.name.clone() })
 }
 
-priv fn State.add(mut s: State, what: str) {
+fn State.add(mut s: State, what: str) {
     s.outbox.push(.Add { what: what.clone(), dir: s.download_dir.clone() })
 }
 
@@ -206,7 +213,9 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { ui.deskt
             s.outbox.push(.Remove { id, delete_files })
             if s.selected == .Some(id) { s.select(.None) }
         }
-        .Dismiss => if s.removing is .Some(_) { s.removing = .None } else { s.select(.None) }
+        .Opened(items) => s.opened(items)
+        .AddOffered => s.answer(true)
+        .Dismiss => if s.removing is .Some(_) { s.removing = .None } else if !s.offers.is_empty() { s.answer(false) } else { s.select(.None) }
     }
 }
 
