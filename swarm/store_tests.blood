@@ -14,7 +14,7 @@ priv fn album() -> bloodrent.meta.Info {
 
 test "data that spans files is split between them and reads back" {
     provide { std.sys.MemFs } {
-        let s = Store.new("/dl")
+        let s = Store.new("/dl", "/state/x.parts")
         let info = album()
         s.write(info, 0, b"hello\x00\x00\x00wor")?
         s.write(info, 11, b"ld, bye")?
@@ -30,7 +30,7 @@ test "data that spans files is split between them and reads back" {
 
 test "reading a file that is missing or short fails" {
     provide { std.sys.MemFs } {
-        let s = Store.new("/dl")
+        let s = Store.new("/dl", "/state/x.parts")
         let info = album()
         let back = std.bytes.Bytes.new()
         assert (try s.read(info, 0, 5, mut back)).is_err()
@@ -42,7 +42,7 @@ test "reading a file that is missing or short fails" {
 
 test "empty files are created" {
     provide { std.sys.MemFs } {
-        let s = Store.new("/dl")
+        let s = Store.new("/dl", "/state/x.parts")
         s.create_empty(album())?
         assert std.sys.Fs.exists("/dl/album/empty")?
         assert !std.sys.Fs.exists("/dl/album/a.txt")?
@@ -52,7 +52,7 @@ test "empty files are created" {
 
 test "deleting a torrent keeps files that are not its own" {
     provide { std.sys.MemFs } {
-        let s = Store.new("/dl")
+        let s = Store.new("/dl", "/state/x.parts")
         let info = album()
         s.write(info, 0, b"hello\x00\x00\x00world, bye")?
         std.sys.write_text("/dl/album/notes.txt", "mine")?
@@ -64,5 +64,75 @@ test "deleting a torrent keeps files that are not its own" {
         s.delete(info)?
         assert !std.sys.Fs.exists("/dl/album")?
         assert std.sys.Fs.exists("/dl")?
+    }
+}
+
+/// Three files of 10 bytes in pieces of 8, so that each piece but the last spans two files.
+priv fn trio() -> bloodrent.meta.Info {
+    bloodrent.meta.Info {
+        name: "t", piece_len: 8, hashes: Vec.filled<u8>(80, 0), total: 30, private_only: false
+        files: [
+            bloodrent.meta.File { path: "t/a", offset: 0, len: 10 }
+            bloodrent.meta.File { path: "t/b", offset: 10, len: 10 }
+            bloodrent.meta.File { path: "t/c", offset: 20, len: 10 }
+        ]
+    }
+}
+
+test "a file left out never appears, and gets its data when it is chosen after all" {
+    provide { std.sys.MemFs } {
+        let s = Store.new("/dl", "/state/x.parts")
+        let info = trio()
+        let have = bloodrent.pieces.Bitfield.new(4)
+        s.skip(info, 0)
+        s.skip(info, 2)
+        s.settle_all(info, have)
+        let wanted = s.wanted(info)
+        assert !wanted.has(0) && wanted.has(1) && wanted.has(2) && !wanted.has(3)
+        s.write(info, 8, b"aabbbbbbbbbbcccc")?
+        let _ = have.set(1)
+        let _ = have.set(2)
+        assert std.sys.Fs.read_text("/dl/t/b")? == "bbbbbbbbbb"
+        assert !std.sys.Fs.exists("/dl/t/a")? && !std.sys.Fs.exists("/dl/t/c")?
+        // The pieces can be read whole, to share them.
+        let back = std.bytes.Bytes.new()
+        s.read(info, 8, 16, mut back)?
+        assert std.text.from_utf8_lossy(back) == "aabbbbbbbbbbcccc"
+        assert s.is_aside(info, 0, 8) && !s.is_aside(info, 8, 8) && s.is_aside(info, 24, 6)
+        assert s.stamps(info).len() == 4
+        s.choose(info, 0, have)?
+        s.tidy()?
+        assert std.sys.Fs.read("/dl/t/a")? == b"\0\0\0\0\0\0\0\0aa".to_vec()
+        assert std.sys.Fs.exists("/state/x.parts")?
+        s.choose(info, 2, have)?
+        s.tidy()?
+        assert std.sys.Fs.read_text("/dl/t/c")? == "cccc"
+        assert !std.sys.Fs.exists("/state/x.parts")? && s.places.is_empty()
+        s.close()
+    }
+}
+
+test "leaving out a file keeps the data it has, but never touches a file that isn't ours" {
+    provide { std.sys.MemFs } {
+        let s = Store.new("/dl", "/state/x.parts")
+        let info = trio()
+        let have = bloodrent.pieces.Bitfield.new(4)
+        s.write(info, 0, b"aaaaaaaa")?
+        let _ = have.set(0)
+        std.sys.write_text("/dl/t/c", "mine")?
+        s.skip(info, 0)
+        s.skip(info, 2)
+        s.settle_all(info, have)
+        assert s.places == [Place.Kept, .Chosen, .Aside]
+        s.write(info, 8, b"aabbbbbb")?
+        s.write(info, 16, b"bbbbcccc")?
+        assert std.sys.Fs.read_text("/dl/t/a")? == "aaaaaaaaaa" && std.sys.Fs.read_text("/dl/t/c")? == "mine"
+        // The user deleted the one that was kept.
+        s.settle_all(info, bloodrent.pieces.Bitfield.new(4))
+        assert s.places == [Place.Aside, .Chosen, .Aside]
+        s.places[0] = .Kept
+        s.delete(info)?
+        assert !std.sys.Fs.exists("/dl/t/a")? && !std.sys.Fs.exists("/dl/t/b")? && !std.sys.Fs.exists("/state/x.parts")?
+        assert std.sys.Fs.read_text("/dl/t/c")? == "mine"
     }
 }

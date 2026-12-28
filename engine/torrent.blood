@@ -80,13 +80,14 @@ pub struct Torrent {
     pub next_save: u64 = 0
 }
 
-pub fn Torrent.new(id: u64, move source: bloodrent.meta.Source, dir: str, added: u64, seed: u64) -> Torrent {
+/// `side` is for `Store`.
+pub fn Torrent.new(id: u64, move source: bloodrent.meta.Source, dir: str, side: str, added: u64, seed: u64) -> Torrent {
     let trackers: Vec<TrackerState> = []
     for url in source.trackers { trackers.push(TrackerState { url: url.clone() }) }
     Torrent {
         id, source: move source, dir: dir.clone(), added
         picker: bloodrent.pieces.Picker.new(bloodrent.meta.Info.unknown(), seed)
-        store: bloodrent.store.Store.new(dir)
+        store: bloodrent.store.Store.new(dir, side)
         trackers: move trackers
     }
 }
@@ -98,9 +99,12 @@ pub fn Torrent.is_checking(t: Torrent) -> bool { t.checking is .Some(_) && (!t.p
 /// Blocks can go in and out.
 pub fn Torrent.can_transfer(t: Torrent) -> bool { t.known && t.is_running() }
 
-pub fn Torrent.is_complete(t: Torrent) -> bool { t.known && t.checking is .None && t.picker.have.is_full() }
+/// Every chosen file is here.
+pub fn Torrent.is_complete(t: Torrent) -> bool { t.known && t.checking is .None && t.picker.is_finished() }
 
-/// Bytes still missing, as trackers want it. A magnet link's size isn't known yet, but it isn't 0.
+/// Bytes still missing, as trackers want it. Files that were left out count, as in other programs: with
+/// 0, trackers would send people to us for data we don't have, and tell us nothing of others who have it
+/// all. A magnet link's size isn't known yet, but it isn't 0.
 pub fn Torrent.left(t: Torrent) -> u64 { if t.known { t.picker.left() } else { 1 } }
 
 /// Installs the description `raw`, which has already been matched with the torrent's hash.
@@ -108,9 +112,49 @@ pub fn Torrent.describe(mut t: Torrent, raw: [u8], seed: u64) fails { bloodrent.
     t.info = bloodrent.meta.parse_info(raw)?
     t.source.info_bytes = raw.to_vec()
     t.source.name = t.info.name.clone()
-    t.picker = bloodrent.pieces.Picker.new(t.info, seed)
     t.known = true
     t.dirty = true
+    t.forget_pieces(seed)
+}
+
+/// Starts as if nothing was on disk.
+fn Torrent.forget_pieces(mut t: Torrent, seed: u64) {
+    t.picker = bloodrent.pieces.Picker.new(t.info, seed)
+    t.picker.set_wanted(t.store.wanted(t.info))
+}
+
+/// Brings back the choice of files from an earlier run, before `open_files`.
+pub fn Torrent.restore_places(mut t: Torrent, places: Vec<bloodrent.store.Place>) {
+    if !t.known || places.len() != t.info.files.len() { return }
+    t.store.places = places.clone()
+    t.picker.set_wanted(t.store.wanted(t.info))
+}
+
+/// Takes a file into the download or leaves it out; all files for `.None`. Returns whether that changed
+/// anything. It can stop the torrent, when what is already here of a file can't be moved to its place.
+fn Torrent.choose(mut t: Torrent, file: Option<u64>, chosen: bool) -> bool needs { std.sys.Fs } {
+    let changed = false
+    for i in 0..t.info.files.len() {
+        if t.info.files[i].pad || file is .Some(only) && only != i || chosen == (t.store.place(i) == .Chosen) { continue }
+        changed = true
+        if chosen {
+            t.store.choose(t.info, i, t.picker.have) catch { e => {
+                t.stop(e, "write")
+                break
+            } }
+        } else {
+            t.store.skip(t.info, i)
+        }
+    }
+    if !changed { return false }
+    // During a check it isn't known yet what is on disk.
+    if t.checking is .None { t.store.settle_all(t.info, t.picker.have) }
+    t.store.tidy() catch { e => t.stop(e, "delete") }
+    t.picker.set_wanted(t.store.wanted(t.info))
+    if t.can_transfer() { t.create_empty_files() }
+    t.store.close()
+    t.dirty = true
+    true
 }
 
 /// Prepares to use the files. What `have` says is trusted if the files still look as they did in
@@ -123,7 +167,9 @@ pub fn Torrent.open_files(mut t: Torrent, have: [u8], stamps: Vec<bloodrent.stor
     } else if found.find_index({ s => s.len > 0 }) is .Some(_) {
         t.checking = .Some(0)
     }
-    if !t.paused && t.checking is .None { t.create_empty_files() }
+    if t.checking is .Some(_) { return }
+    t.store.settle_all(t.info, t.picker.have)
+    if !t.paused { t.create_empty_files() }
 }
 
 priv fn same_stamps(a: Vec<bloodrent.store.Stamp>, b: Vec<bloodrent.store.Stamp>) -> bool {
@@ -133,8 +179,9 @@ priv fn same_stamps(a: Vec<bloodrent.store.Stamp>, b: Vec<bloodrent.store.Stamp>
     true
 }
 
+/// Creates the chosen files that hold no data. Only at the end: until then the user may leave some out.
 pub fn Torrent.create_empty_files(mut t: Torrent) needs { std.sys.Fs } {
-    if t.known { t.store.create_empty(t.info) catch { e => t.stop(e, "create") } }
+    if t.is_complete() { t.store.create_empty(t.info) catch { e => t.stop(e, "create") } }
     t.store.close()
 }
 
@@ -155,8 +202,10 @@ pub fn Torrent.stop(mut t: Torrent, e: std.sys.IoError, doing: str) needs { std.
 pub fn Torrent.check_next(mut t: Torrent, mut buffer: std.bytes.Bytes) needs { std.sys.Fs } {
     let .Some(p) = t.checking else { return }
     buffer.clear()
-    let read = try t.store.read(t.info, p * t.info.piece_len, t.info.piece_size(p), mut buffer)
-    if read.is_ok() && t.info.verify(p, buffer) { let _ = t.picker.have.set(p) } else { t.picker.have.clear(p) }
+    let (at, len) = (p * t.info.piece_len, t.info.piece_size(p))
+    // Such a piece was never fetched, and most of the side file is holes.
+    let aside = t.store.is_aside(t.info, at, len)
+    if !aside && (try t.store.read(t.info, at, len, mut buffer)).is_ok() && t.info.verify(p, buffer) { let _ = t.picker.have.set(p) } else { t.picker.have.clear(p) }
     if p + 1 < t.info.piece_count() {
         t.checking = .Some(p + 1)
         return
@@ -164,6 +213,7 @@ pub fn Torrent.check_next(mut t: Torrent, mut buffer: std.bytes.Bytes) needs { s
     t.checking = .None
     t.check_anyway = false
     t.dirty = true
+    t.store.settle_all(t.info, t.picker.have)
     if !t.paused { t.create_empty_files() }
 }
 
@@ -233,6 +283,17 @@ pub fn Torrent.next_candidate(mut t: Torrent, now: u64) -> Option<std.sys.Socket
     let .Some(i) = best else { return .None }
     t.candidates[i].busy = true
     .Some(t.candidates[i].addr)
+}
+
+fn Torrent.postpone_candidate(mut t: Torrent, addr: std.sys.SocketAddr, until: u64) {
+    if t.candidates.find_index({ c => c.addr == addr }) is .Some(i) { t.candidates[i].next = until }
+}
+
+/// Lets everyone who worked be called again now. Call it when there is more to ask them for.
+fn Torrent.recall_candidates(mut t: Torrent) {
+    for i in 0..t.candidates.len() {
+        if t.candidates[i].fails == 0 { t.candidates[i].next = 0 }
+    }
 }
 
 /// Notes that a connection to `addr` ended. One that `worked` can be tried again soon.

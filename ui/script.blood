@@ -9,6 +9,7 @@ namespace bloodrent.ui
 ///     8 link magnet:?…  types the link and adds it
 ///     9 toggle          pauses or resumes the selected torrent
 ///     9 recheck         checks its files
+///     9 file 2          ticks or unticks its second file, or all with `file all`
 ///     9 ask-remove      opens the question; then `remove`, `delete` (the files too) or `dismiss`
 ///     9 add-offered     says yes to the links a browser sent; `dismiss` says no
 ///     20 quit
@@ -27,6 +28,8 @@ priv enum Act {
     Link(str)
     Toggle
     Recheck
+    /// The row in the list of files, from 0, or all.
+    File(Option<u64>)
     AskRemove
     Remove { delete_files: bool }
     AddOffered
@@ -59,6 +62,11 @@ priv fn act_of(name: str, value: str) -> Option<Act> {
         "select" => {
             let row = std.num.parse_u64(value) ?? 0
             return if row > 0 { .Some(.Select(row - 1)) } else { .None }
+        }
+        "file" => {
+            if value == "all" { return .Some(.File(.None)) }
+            let row = std.num.parse_u64(value) ?? 0
+            return if row > 0 { .Some(.File(.Some(row - 1))) } else { .None }
         }
         "tab" => {
             for t in [Tab.Overview, Tab.Files, Tab.Peers, Tab.Trackers] {
@@ -113,10 +121,20 @@ priv fn State.act(mut s: State, act: Act, mut cmds: ui.Cmds<Msg>) needs { ui.des
         }
         .Toggle => on(mut s, .ToggleSelected, mut cmds)
         .Recheck => if s.selected is .Some(id) { on(mut s, .Recheck(id), mut cmds) }
+        .File(row) => if s.file_message(row) is .Some(m) { on(mut s, move m, mut cmds) }
         .AskRemove => on(mut s, .AskRemoveSelected, mut cmds)
         .Remove { delete_files } => on(mut s, .Remove { delete_files }, mut cmds)
         .AddOffered => on(mut s, .AddOffered, mut cmds)
         .Dismiss => on(mut s, .Dismiss, mut cmds)
         .Quit => cmds.quit()
+    }
+}
+
+/// What a click on the box of a file sends, or on the one above them all.
+priv fn State.file_message(s: State, row: Option<u64>) -> Option<Msg> {
+    let .Some(d) = s.snap.detail else { return .None }
+    match row {
+        .Some(i) => if i < d.files.len() { .Some(.ChooseFile { id: d.id, file: .Some(d.files[i].index), chosen: !d.files[i].chosen }) } else { .None }
+        .None => .Some(.ChooseFile { id: d.id, file: .None, chosen: d.files.find_index({ f => !f.chosen }) is .Some(_) })
     }
 }

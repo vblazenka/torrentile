@@ -148,3 +148,36 @@ test "a suspect gets a piece to itself, which others leave alone until it stops"
     p.pick(all(1), 8, [], mut others)
     assert others.len() == 1 && !p.is_alone(0, 7)
 }
+
+test "only wanted pieces are fetched, and the end comes when those are here" {
+    let p = picker(10, 1)
+    let wanted = Bitfield.new(10)
+    for i in [2u64, 9] { let _ = wanted.set(i) }
+    let first: Vec<bloodrent.wire.Block> = []
+    p.pick(only(10, 5), 1, [], mut first)
+    assert first.len() == 1 && p.partials.len() == 1
+    p.set_wanted(wanted)
+    assert p.partials.is_empty() && p.missing() == 2 && !p.is_finished()
+    // What was on its way for a piece that nobody wants any more.
+    assert p.receive(first[0], Vec.filled<u8>(16384, 0), 1) is .Unwanted
+    assert !p.wants_from(only(10, 5)) && p.wants_from(only(10, 9))
+    let out: Vec<bloodrent.wire.Block> = []
+    p.pick(all(10), 8, [], mut out)
+    assert out.len() == 2 && p.is_endgame()
+    for b in out { assert p.receive(b, Vec.filled<u8>(b.len.to_u64(), 0), 1) is .Complete(_) }
+    for i in [2u64, 9] { let _ = p.have.set(i) }
+    assert p.is_finished() && !p.wants_from(all(10)) && p.left() == 8 * 16384
+    let none: Vec<bloodrent.wire.Block> = []
+    p.pick(all(10), 8, [], mut none)
+    p.pick_alone(all(10), 8, 7, mut none)
+    assert none.is_empty()
+    p.set_wanted(Bitfield.full(10))
+    assert p.missing() == 8 && p.wants_from(all(10))
+}
+
+test "a full bitfield has no stray bits" {
+    for n in [1u64, 7, 8, 9, 16] {
+        let b = Bitfield.full(n)
+        assert b.is_full() && Bitfield.from_bytes(b.bytes(), n) is .Some(_)
+    }
+}

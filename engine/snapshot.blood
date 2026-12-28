@@ -27,7 +27,7 @@ pub fn Torrent.status(t: Torrent) -> bloodrent.view.Status {
     if t.is_checking() { return .Checking }
     if t.paused { return .Paused }
     if !t.known { return .FetchingInfo }
-    if t.picker.have.is_full() { .Seeding } else { .Downloading }
+    if t.picker.is_finished() { .Seeding } else { .Downloading }
 }
 
 fn Engine.row(e: Engine, t: u64) -> bloodrent.view.Torrent {
@@ -41,17 +41,18 @@ fn Engine.row(e: Engine, t: u64) -> bloodrent.view.Torrent {
     }
     let speed = x.down.per_second()
     let partial = x.picker.partial_bytes()
+    let (size, verified) = x.chosen_bytes()
     let done = match x.checking {
-        .Some(p) => std.num.min(p * x.info.piece_len, x.info.total)
-        .None => x.picker.done()
+        .Some(p) => std.num.min(size / x.info.piece_count() * p, size)
+        .None => verified
     }
-    let left = if x.known { x.picker.left() - std.num.min(partial, x.picker.left()) } else { 0 }
+    let left = size - verified - std.num.min(partial, size - verified)
     bloodrent.view.Torrent {
         id: x.id
         name: bloodrent.text.printable(x.source.name, 300)
         status: x.status()
         error: x.error.clone()
-        size: x.info.total
+        size
         done
         down: speed
         up: x.up.per_second()
@@ -66,8 +67,15 @@ fn Engine.row(e: Engine, t: u64) -> bloodrent.view.Torrent {
 fn Engine.detail(e: Engine, t: u64) -> bloodrent.view.Detail {
     let x = e.torrents[t]
     let files: Vec<bloodrent.view.File> = []
-    for f in x.info.files {
-        if !f.pad { files.push(bloodrent.view.File { path: bloodrent.text.printable(f.path, 500), size: f.len, done: x.done_between(f.offset, f.offset + f.len) }) }
+    for i in 0..x.info.files.len() {
+        let f = x.info.files[i]
+        if f.pad { continue }
+        let place = x.store.place(i)
+        files.push(bloodrent.view.File {
+            index: i, chosen: place == .Chosen, path: bloodrent.text.printable(f.path, 500), size: f.len
+            // What is in the side file is not in the user's folder.
+            done: if place == .Aside { 0 } else { x.done_between(f.offset, f.offset + f.len) }
+        })
     }
     let peers: Vec<bloodrent.view.Peer> = []
     for p in e.peers {
@@ -98,6 +106,20 @@ fn Engine.detail(e: Engine, t: u64) -> bloodrent.view.Detail {
         pieces: x.info.piece_count(), pieces_done: x.picker.have.count()
         map: x.map(), files: move files, peers: move peers, trackers: move trackers
     }
+}
+
+/// The size of the chosen files together, and how much of that is verified.
+fn Torrent.chosen_bytes(t: Torrent) -> (u64, u64) {
+    if t.store.places.is_empty() { return (t.info.total, t.picker.done()) }
+    let size: u64 = 0
+    let done: u64 = 0
+    for i in 0..t.info.files.len() {
+        let f = t.info.files[i]
+        if f.pad || t.store.place(i) != .Chosen { continue }
+        size += f.len
+        done += t.done_between(f.offset, f.offset + f.len)
+    }
+    (size, done)
 }
 
 /// How many bytes from `from` to `to` are verified.

@@ -12,6 +12,13 @@ pub fn Bitfield.new(len: u64) -> Bitfield {
     Bitfield { bits: Vec.filled<u8>((len + 7) / 8, 0), len, ones: 0 }
 }
 
+/// All `len` bits set.
+pub fn Bitfield.full(len: u64) -> Bitfield {
+    let bits = Vec.filled<u8>((len + 7) / 8, 0xff)
+    if len % 8 != 0 { bits[len / 8] = 0xff << (8 - (len % 8).to_u8()) }
+    Bitfield { bits: move bits, len, ones: len }
+}
+
 /// The bitfield in `bytes`, or `.None` when its size is wrong or a bit past the last piece is set.
 pub fn Bitfield.from_bytes(bytes: [u8], len: u64) -> Option<Bitfield> {
     if bytes.len() != (len + 7) / 8 { return .None }
@@ -79,6 +86,8 @@ pub enum Received {
 
 pub struct Picker {
     pub have: Bitfield
+    /// The pieces to get; all of them, unless the user left files out.
+    priv wanted: Bitfield
     pub partials: Vec<Partial>
     pub max_held: u64 = MAX_HELD
     /// How many connected peers have each piece.
@@ -92,6 +101,7 @@ pub fn Picker.new(info: bloodrent.meta.Info, seed: u64) -> Picker {
     let n = info.piece_count()
     Picker {
         have: Bitfield.new(n)
+        wanted: Bitfield.full(n)
         partials: []
         availability: Vec.filled<u32>(n, 0)
         piece_len: info.piece_len
@@ -112,7 +122,34 @@ pub fn Picker.done(p: Picker) -> u64 {
     if p.have.has(last) { n - p.piece_len + p.piece_size(last) } else { n }
 }
 
+/// Bytes of the whole torrent that are missing, wanted or not.
 pub fn Picker.left(p: Picker) -> u64 { p.total - p.done() }
+
+/// Changes which pieces to get. What has arrived of pieces nobody wants any more is thrown away.
+pub fn Picker.set_wanted(mut p: Picker, wanted: Bitfield) {
+    p.wanted = wanted.clone()
+    p.partials.retain({ x => wanted.has(x.piece) })
+}
+
+pub fn Picker.wants(p: Picker, piece: u64) -> bool { p.wanted.has(piece) }
+
+/// How many pieces are wanted and not here.
+pub fn Picker.missing(p: Picker) -> u64 {
+    if p.wanted.is_full() { return p.have.len() - p.have.count() }
+    let n: u64 = 0
+    for i in 0..p.wanted.bits.len() {
+        let rest = p.wanted.bits[i] & ~p.have.bits[i]
+        // Clears the lowest bit that is set, until none is.
+        while rest != 0 {
+            rest &= rest - 1
+            n += 1
+        }
+    }
+    n
+}
+
+/// Everything wanted is here.
+pub fn Picker.is_finished(p: Picker) -> bool { p.missing() == 0 }
 
 pub fn Picker.peer_joined(mut p: Picker, has: Bitfield) {
     for i in 0..p.availability.len() {
@@ -132,9 +169,10 @@ pub fn Picker.peer_got(mut p: Picker, piece: u64) { p.availability[piece] += 1 }
 pub fn Picker.wants_from(p: Picker, has: Bitfield) -> bool {
     if p.have.is_full() { return false }
     let ours = p.have.bytes()
+    let wanted = p.wanted.bytes()
     let theirs = has.bytes()
     for i in 0..std.num.min(ours.len(), theirs.len()) {
-        if theirs[i] & ~ours[i] != 0 { return true }
+        if theirs[i] & wanted[i] & ~ours[i] != 0 { return true }
     }
     false
 }
@@ -226,7 +264,7 @@ priv fn Picker.rarest(mut p: Picker, has: Bitfield) -> Option<u64> {
     let ties: u64 = 0
     for i in 0..p.availability.len() {
         let n = p.availability[i]
-        if n > best_count || p.have.has(i) || !has.has(i) || p.is_started(i) { continue }
+        if n > best_count || !p.wanted.has(i) || p.have.has(i) || !has.has(i) || p.is_started(i) { continue }
         if n < best_count {
             best_count = n
             ties = 0
@@ -244,9 +282,9 @@ priv fn Picker.is_started(p: Picker, piece: u64) -> bool {
     false
 }
 
-/// Every piece is here or started, and every block of those is here or requested.
+/// Every wanted piece is here or started, and every block of those is here or requested.
 pub fn Picker.is_endgame(p: Picker) -> bool {
-    if p.partials.is_empty() || p.have.count() + p.partials.len() < p.have.len() { return false }
+    if p.partials.is_empty() || p.partials.len() < p.missing() { return false }
     for k in 0..p.partials.len() {
         if p.partials[k].blocks.contains(.Missing) { return false }
     }

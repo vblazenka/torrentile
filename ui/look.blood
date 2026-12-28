@@ -98,6 +98,26 @@ fn resting_button(mut v: ui.View<Msg>, key: str, label: str) {
     v.text_box(key, label, .Hug, .Fixed { pt: 28.0 }, st)
 }
 
+@derive(Copy, Eq)
+enum Tick { On, Off, Mixed }
+
+/// A box to tick. `label` says what it is for to those who can't see what is beside it.
+fn checkbox(mut v: ui.View<Msg>, key: str, label: str, tick: Tick, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(wash(0.1)), pressed_bg: .Some(wash(0.16)) })
+    v.row(key, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        v.describe_switch(tick == .On)
+        let (symbol, ink) = match tick {
+            .On => ("checkmark.square.fill", ACCENT)
+            .Off => ("square", FAINT)
+            .Mixed => ("minus.square.fill", ACCENT)
+        }
+        v.system_symbol("icon", symbol, 15.0, 13.0, 0, .Color { color: color(ink) })
+        v.decorative()
+    }
+}
+
 /// A choice in a row of them, such as a tab.
 fn choice(mut v: ui.View<Msg>, key: str, label: str, chosen: bool, move msg: Msg) {
     let st = v.style(ui.Style {

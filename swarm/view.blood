@@ -21,9 +21,9 @@ pub struct Torrent {
     pub name: str
     pub status: Status
     pub error: str = ""
-    /// Total bytes; 0 while the description is being fetched.
+    /// Bytes of the chosen files; 0 while the description is being fetched.
     pub size: u64 = 0
-    /// Verified bytes, or bytes looked at so far while `Checking`.
+    /// Verified bytes of those, or bytes looked at so far while `Checking`.
     pub done: u64 = 0
     /// Bytes per second.
     pub down: u64 = 0
@@ -41,6 +41,10 @@ pub struct Torrent {
 }
 
 pub struct File {
+    /// For `Command.Choose`.
+    pub index: u64
+    /// Whether to download it.
+    pub chosen: bool = true
     pub path: str
     pub size: u64
     pub done: u64
@@ -101,6 +105,8 @@ pub enum Command {
     Resume(u64)
     Remove { id: u64, delete_files: bool }
     Recheck(u64)
+    /// Takes a file into the download, or leaves it out; all files for `.None`.
+    Choose { id: u64, file: Option<u64>, chosen: bool }
     /// The torrent whose `Detail` the window shows.
     Select(Option<u64>)
     Quit

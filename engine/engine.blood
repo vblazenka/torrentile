@@ -251,7 +251,10 @@ fn Engine.close(mut e: Engine, p: u64) needs { std.sys.Net, std.sys.Poll } {
     e.release(p)
     e.torrents[t].picker.peer_left(e.peers[p].has)
     if !e.peers[p].incoming && e.peers[p].addr is .Some(addr) {
-        e.torrents[t].candidate_ended(addr, e.peers[p].phase == .Ready, e.now)
+        let ready = e.peers[p].phase == .Ready
+        e.torrents[t].candidate_ended(addr, ready, e.now)
+        // Nothing will have changed in half a minute.
+        if ready && e.is_pointless(p, t) { e.torrents[t].postpone_candidate(addr, e.now + 600 * SECOND) }
     }
 }
 

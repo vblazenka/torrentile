@@ -367,3 +367,118 @@ test "connections and open files stay within the limit for descriptors" {
         e.shut_down()
     }
 }
+
+test "one file of two is downloaded, and the other one later, even after a restart" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let data = std.rand.stream_bytes(11, 900_000)
+        plant(data, 32768, 400_001)?
+        let a = open_engine("a", 1)?
+        let b = open_engine("b", 2)?
+        a.handle(.Add { what: "/t.torrent", dir: "/seed" })
+        while status_of(a) == .Checking { a.step(0) }
+        b.handle(.Add { what: "/t.torrent", dir: "/dl" })
+        let id = b.torrents[0].id
+        b.handle(.Choose { id, file: .Some(1), chosen: false })
+        b.torrents[0].add_candidate(std.sys.SocketAddr.localhost(a.port))
+        b.torrents[0].trackers.push(TrackerState { url: "http://t/", next: std.u64.MAX, started: true })
+        run_until_seeding(mut a, mut b, 60)
+        let row = b.snapshot()
+        assert row.torrents[0].status == .Seeding && row.torrents[0].size == 400_001 && row.torrents[0].done == 400_001
+        assert row.notices == ["The files you chose of t are complete"]
+        assert std.sys.Fs.read("/dl/t/a")? == data.slice(0, 400_001)
+        assert !std.sys.Fs.exists("/dl/t/sub")?
+        b.handle(.Select(.Some(id)))
+        let .Some(shown) = b.snapshot().detail else { fail std.NotFound {} }
+        assert shown.files[0].chosen && shown.files[0].done == 400_001 && !shown.files[1].chosen && shown.files[1].done == 0
+        // Trackers must not take us for someone who has it all.
+        assert !b.torrents[0].trackers[0].finished && b.torrents[0].left() == 900_000 - 13 * 32768
+        b.shut_down()
+
+        let c = open_engine("b", 3)?
+        for r in bloodrent.resume.load_all("/state/b") { c.restore(r.clone()) }
+        assert status_of(c) == .Seeding && c.torrents[0].picker.have.count() == 13
+        // The piece that both files share can be given to others whole.
+        let shared = std.bytes.Bytes.new()
+        assert c.torrents[0].read_block(bloodrent.wire.Block { piece: 12, begin: 0, len: 16384 }, mut shared)
+        assert shared.view_of()[shared.len() - 16384..].to_vec() == data.slice(12 * 32768, 12 * 32768 + 16384)
+        c.handle(.Choose { id: c.torrents[0].id, file: .Some(1), chosen: true })
+        assert status_of(c) == .Downloading
+        c.torrents[0].add_candidate(std.sys.SocketAddr.localhost(a.port))
+        run_until_seeding(mut a, mut c, 60)
+        assert status_of(c) == .Seeding && c.torrents[0].picker.have.is_full()
+        assert std.sys.Fs.read("/dl/t/sub/b")? == data.slice(400_001, 900_000)
+        assert std.sys.Fs.read("/dl/t/a")? == data.slice(0, 400_001)
+        assert !std.sys.Fs.exists(bloodrent.resume.side_file("/state/b", c.torrents[0].source.hash))?
+        a.shut_down()
+        c.shut_down()
+    }
+}
+
+test "an empty file is created at the end, and only if it is chosen" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        for chosen in [true, false] {
+            // `t/a` is empty.
+            let data = std.rand.stream_bytes(4, 1000)
+            plant(data, 512, 0)?
+            let dir = if chosen { "/both" } else { "/one" }
+            let e = open_engine(dir[1..], 1)?
+            e.handle(.Add { what: "/t.torrent", dir: dir.clone() })
+            fake_peer(mut e, 1)
+            if !chosen { e.handle(.Choose { id: e.torrents[0].id, file: .Some(0), chosen }) }
+            assert !std.sys.Fs.exists("$dir/t/a")?
+            e.request_blocks(0)
+            for b in e.peers[0].pending.clone() {
+                let at = b.piece.to_u64() * 512
+                assert e.on_block(0, 0, b, data.slice(at, at + b.len.to_u64()))
+            }
+            assert status_of(e) == .Seeding && std.sys.Fs.exists("$dir/t/a")? == chosen
+            e.shut_down()
+        }
+    }
+}
+
+test "leaving out a file takes back what was asked for it, and a peer with no more to give goes" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        plant(std.rand.stream_bytes(1, 6 * 32768), 32768, 32768)?
+        let e = open_engine("a", 1)?
+        e.handle(.Add { what: "/t.torrent", dir: "/dl" })
+        let id = e.torrents[0].id
+        fake_peer(mut e, 1)
+        e.request_blocks(0)
+        assert e.peers[0].pending.len() > 2
+        e.handle(.Choose { id, file: .Some(1), chosen: false })
+        for b in e.peers[0].pending { assert b.piece == 0 }
+        assert e.peers[0].we_want && !e.peers[0].dead && e.torrents[0].picker.partials.len() <= 1
+        e.torrents[0].add_candidate(std.sys.SocketAddr.localhost(1))
+        e.handle(.Choose { id, file: .None, chosen: false })
+        let row = e.snapshot().torrents[0].clone()
+        assert row.status == .Seeding && row.size == 0 && e.peers[0].dead
+        assert e.torrents[0].candidates[0].next >= e.now + 600 * SECOND
+        // More to get: nobody waits for ten minutes.
+        e.handle(.Choose { id, file: .Some(0), chosen: true })
+        assert status_of(e) == .Downloading && e.torrents[0].candidates[0].next == 0
+        e.shut_down()
+    }
+}
+
+test "files left out while the disk is checked are sorted out when that is done" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let data = std.rand.stream_bytes(2, 200_000)
+        plant(data, 32768, 100_000)?
+        let a = open_engine("a", 1)?
+        a.handle(.Add { what: "/t.torrent", dir: "/seed" })
+        let id = a.torrents[0].id
+        for i in 0..2u64 { a.handle(.Choose { id, file: .Some(i), chosen: false }) }
+        assert status_of(a) == .Checking && a.torrents[0].store.places == [bloodrent.store.Place.Kept, .Kept]
+        while status_of(a) == .Checking { a.step(0) }
+        assert a.torrents[0].picker.have.is_full() && a.torrents[0].store.places == [bloodrent.store.Place.Kept, .Kept]
+        // One is deleted by hand. It isn't fetched again, and doesn't come back.
+        std.sys.Fs.remove("/seed/t/sub/b")?
+        a.handle(.Recheck(id))
+        while status_of(a) == .Checking { a.step(0) }
+        assert a.torrents[0].store.places == [bloodrent.store.Place.Kept, .Aside] && status_of(a) == .Seeding
+        a.handle(.Remove { id, delete_files: false })
+        assert std.sys.Fs.read("/seed/t/a")? == data.slice(0, 100_000) && !std.sys.Fs.exists("/seed/t/sub/b")?
+        a.shut_down()
+    }
+}
