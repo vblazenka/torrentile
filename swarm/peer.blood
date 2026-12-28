@@ -1,6 +1,12 @@
 /// One connection to a peer.
 namespace bloodrent.peer
 
+const SECOND: u64 = 1_000_000_000
+/// After this long, `Peer.down` tells the speed. Before, it is an average since the first request.
+const NEW: u64 = 5 * SECOND
+/// Bytes per second to expect of a peer that was never asked for anything.
+const UNKNOWN: u64 = 65536
+
 /// Bytes per second over the last four seconds.
 @derive(Copy)
 pub struct Rate {
@@ -69,6 +75,14 @@ pub struct Peer {
     pub we_want: bool = false
     /// Blocks we asked for.
     pub pending: Vec<bloodrent.wire.Block> = []
+    /// Blocks we took back. Until the peer answers something newer, it may be sending them all the same.
+    pub withdrawn: Vec<bloodrent.wire.Block> = []
+    /// When the last of those was, and how many of `pending` are older.
+    withdrew: u64 = 0
+    older: u64 = 0
+    /// Since when its speed is measured, and what it had sent by then.
+    timed_from: u64 = 0
+    timed_total: u64 = 0
     /// When the last block came, or the first was asked for.
     pub progress: u64 = 0
     /// Stopped sending in the middle of requests; gets one at a time until it recovers.
@@ -85,10 +99,100 @@ pub struct Peer {
     pub up: Rate = Rate {}
 }
 
-/// How many requests to keep in flight: about two seconds' worth, so that the connection never idles.
-pub fn Peer.pipeline(p: Peer) -> u64 {
+/// Asks for `b`.
+pub fn Peer.ask(mut p: Peer, b: bloodrent.wire.Block, now: u64) {
+    if p.pending.is_empty() {
+        // After a rest the measure starts anew, but not for one that has sent nothing since.
+        let rested = now > p.progress + NEW && p.down.total > p.timed_total
+        if p.timed_from == 0 || rested {
+            p.timed_from = std.num.max(now, 1)
+            p.timed_total = p.down.total
+        }
+        p.progress = now
+        p.started = now
+    }
+    bloodrent.wire.push_request(mut p.tx, b)
+    p.pending.push(b)
+}
+
+/// Takes back the request for `b`.
+pub fn Peer.withdraw(mut p: Peer, b: bloodrent.wire.Block, now: u64) {
+    p.pending.retain({ x => x != b })
+    bloodrent.wire.push_cancel(mut p.tx, b)
+    p.withdrawn.push(b)
+    p.withdrew = now
+    p.older = p.pending.len()
+}
+
+/// Notes that `b` came. Returns whether we had taken it back.
+pub fn Peer.arrived(mut p: Peer, b: bloodrent.wire.Block) -> bool {
+    if p.pending.find_index({ x => x == b }) is .Some(i) {
+        let _ = p.pending.try_remove(i)
+        if i < p.older { p.older -= 1 } else { p.withdrawn.clear() }
+        return false
+    }
+    let .Some(i) = p.withdrawn.find_index({ x => x == b }) else { return false }
+    let _ = p.withdrawn.try_remove(i)
+    true
+}
+
+/// It will send nothing of what we asked for.
+pub fn Peer.forget_requests(mut p: Peer) {
+    p.pending.clear()
+    p.withdrawn.clear()
+    p.older = 0
+}
+
+/// Call this now and then. What has not come by now was really dropped.
+pub fn Peer.forget_withdrawn(mut p: Peer, now: u64) {
+    if now > p.withdrew + NEW { p.withdrawn.clear() }
+}
+
+/// Bytes per second, as far as measured.
+priv fn Peer.speed(p: Peer, now: u64) -> u64 {
+    let spent = now.saturating_sub(p.timed_from)
+    if spent > NEW { return p.down.per_second() }
+    (p.down.total - p.timed_total) * SECOND / std.num.max(spent, SECOND / 20)
+}
+
+/// Bytes per second to count on. A new peer gets the benefit of the doubt, but the longer it is silent, the
+/// less is expected of it.
+pub fn Peer.expected(p: Peer, now: u64) -> u64 {
+    if p.timed_from == 0 { return UNKNOWN }
+    let spent = std.num.clamp(now.saturating_sub(p.timed_from), SECOND / 20, 4 * SECOND)
+    let likely = p.speed(now) + bloodrent.wire.BLOCK_LEN * SECOND / spent
+    let silent = now.saturating_sub(p.progress)
+    if p.pending.is_empty() || silent < SECOND { return likely }
+    std.num.max(std.num.min(likely, 2 * bloodrent.wire.BLOCK_LEN * SECOND / silent), 1)
+}
+
+/// How long it probably takes until the peer has sent `n` blocks.
+pub fn Peer.time_for(p: Peer, n: u64, now: u64) -> u64 {
+    // If it had dropped those we took back, it would have answered something newer by now.
+    let before = if now > p.withdrew + SECOND / 2 { p.withdrawn.len() } else { 0 }
+    (before + n) * bloodrent.wire.BLOCK_LEN * SECOND / p.expected(now)
+}
+
+/// How many requests to keep in flight: about two seconds' worth, so that the connection never idles. When
+/// `hurried`, half of that, so that what becomes urgent needn't queue for long.
+pub fn Peer.pipeline(p: Peer, now: u64, hurried: bool) -> u64 {
     if p.snubbed { return 1 }
+    if hurried { return std.num.clamp(p.speed(now) / bloodrent.wire.BLOCK_LEN + 2, 3, 400) }
     std.num.clamp(p.down.per_second() * 2 / bloodrent.wire.BLOCK_LEN + 8, 16, 400)
+}
+
+/// How many blocks to ask for now.
+pub fn Peer.room(p: Peer, now: u64, hurried: bool) -> u64 {
+    let depth = p.pipeline(now, hurried)
+    let held = p.pending.len() + p.withdrawn.len()
+    // Topped up in batches, so that not every block that arrives searches for one more.
+    if held <= depth * 3 / 4 { return depth - held }
+    if p.withdrawn.is_empty() || p.withdrawn.len() > 2 * depth + 16 { return 0 }
+    // If the peer drops what we take back, it is idle now; if not, whatever we ask for has to queue behind
+    // that. A few requests keep the one busy and don't make things worse with the other.
+    let few = std.num.min(std.num.max(depth / 4, 4), depth)
+    let newer = p.pending.len() - p.older
+    if newer > few / 2 { 0 } else { few - newer }
 }
 
 /// The program behind a peer id (BEP 20): `qBittorrent 4.6.0` for `-qB4600-..`.

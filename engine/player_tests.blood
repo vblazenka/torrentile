@@ -210,8 +210,8 @@ test "a player that waits is let go when the torrent pauses, fails or is removed
                 assert take(fd, mut got)
             }
             assert body_of(got) == data.slice(0, 32768)
-            assert e.torrents[0].picker.urgent[0] == bloodrent.pieces.Stretch { from: 1, to: 2, late: true }
-            assert e.torrents[0].picker.urgent[1] == bloodrent.pieces.Stretch { from: 1, to: 3 }
+            assert e.torrents[0].picker.urgent[0] == bloodrent.pieces.Stretch { from: 1, to: 2, soon: true, late: true }
+            assert e.torrents[0].picker.urgent[1] == bloodrent.pieces.Stretch { from: 1, to: 3, soon: true }
             match ending {
                 "pause" => e.handle(.Pause(id))
                 "fail" => { e.torrents[0].error = "The disk is full" }
@@ -237,17 +237,25 @@ test "a jump takes back requests that no player needs" {
         let e = open_engine("a", 1)?
         e.serve_players("secret")
         e.handle(.Add { what: "/t.torrent", dir: "/dl" })
+        // The rest of the request comes when there are peers, which are no real ones and don't outlive a step.
+        let request = get(e, path_of(e, 0), "Range: bytes=70000000-\r\n")
+        let fd = connect_player(e, request[0..9])?
+        for _ in 0..20 { e.step(1_000_000) }
         for s in 1..3u64 { fake_peer(mut e, s) }
         for p in 0..2u64 { e.request_blocks(p) }
         // One of them is under suspicion and has a piece to itself, which has to stay so.
         e.peers[1].suspect = true
         let held = e.peers[1].pending.clone()
-        let t = Reading { torrent: e.torrents[0].id, file: 0, at: 70_000_000, end: 90_000_000 }
-        e.remember(t)
-        e.redirect(0, t)
+        assert held.len() == 16 && e.peers[0].pending.len() == 16
+        e.players[0].rx.push_str(request[9..])
+        e.answer(0)
         let first = 70_000_000 / 65536u64
-        assert e.peers[0].pending.len() == 16 && e.peers[1].pending == held
+        assert !e.peers[0].pending.is_empty() && e.peers[0].withdrawn.len() == 16 && e.peers[1].pending == held
         for b in e.peers[0].pending { assert b.piece.to_u64() >= first && b.piece.to_u64() < first + 4 }
+        // One that was already on its way is kept, though nobody is asked for its piece now.
+        let late = e.peers[0].withdrawn[0]
+        assert e.on_block(0, 0, late, Vec.filled<u8>(16384, 1)) && e.torrents[0].picker.partial_bytes() == 16384
+        std.sys.Net.close_quiet(std.os.from_raw(fd))
         for p in 0..2u64 { e.peers[p].dead = true }
         e.shut_down()
     }
@@ -304,5 +312,118 @@ test "a player of a file that is left out gets what is there, and then the end" 
         assert answer_to(mut e, get(e, path_of(e, 0), "Range: bytes=0-99\r\n"))?.starts_with("HTTP/1.1 206")
         assert answer_to(mut e, get(e, path_of(e, 0), "Range: bytes=400000-\r\n"))?.starts_with("HTTP/1.1 503")
         e.shut_down()
+    }
+}
+
+/// An engine with a film of 100 MB in pieces of 64 KiB, `n` fake peers that have all of it, and a player that
+/// waits for its first byte.
+fn waiting_player(n: u64) -> Engine needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    plant_torrent(Vec.filled<u8>(1526 * 20, 7), 100_000_000, 65536, 99_999_000)?
+    let e = open_engine("a", 1)?
+    e.now = std.sys.Clock.now() + 60 * SECOND
+    e.handle(.Add { what: "/t.torrent", dir: "/dl" })
+    for s in 1..n + 1 { fake_peer(mut e, s) }
+    e.remember(Reading { torrent: e.torrents[0].id, file: 0, at: 0, end: 90_000_000 })
+    e.hurry()
+    e
+}
+
+/// Makes fake peer `p` one that has been sending `rate` bytes a second for a while.
+fn give_speed(mut e: Engine, p: u64, rate: u64) {
+    e.peers[p].timed_from = 1
+    for _ in 0..4 {
+        e.peers[p].down.add(rate)
+        e.peers[p].down.tick()
+    }
+}
+
+fn close_fakes(mut e: Engine) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    for p in 0..e.peers.len() { e.peers[p].dead = true }
+    e.shut_down()
+}
+
+fn asked_for(e: Engine, p: u64, piece: u32) -> bool { e.peers[p].pending.find_index({ b => b.piece == piece }) is .Some(_) }
+
+test "what a player waits for goes to the fast peers, and what comes later to the slow ones" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let e = waiting_player(4)?
+        give_speed(mut e, 0, 10_000)
+        give_speed(mut e, 1, 2_000_000)
+        e.peers[2].snubbed = true
+        e.peers[3].suspect = true
+        // The bad ones come first.
+        for p in [0u64, 2, 3, 1] { e.request_blocks(p) }
+        assert e.peers[1].pending[0].piece == 0 && e.peers[1].pending.len() > 100
+        for p in [0u64, 2, 3] {
+            assert !e.peers[p].pending.is_empty()
+            for b in e.peers[p].pending { assert b.piece.to_u64() * 65536 >= 1_000_000 }
+        }
+        close_fakes(mut e)
+    }
+}
+
+test "without a better peer the slow ones, the snubbed and the suspects do what they can" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        for kind in ["slow", "snubbed", "suspect"] {
+            let e = waiting_player(2)?
+            for p in 0..2u64 {
+                give_speed(mut e, p, 10_000)
+                e.peers[p].snubbed = kind == "snubbed"
+                e.peers[p].suspect = kind == "suspect"
+            }
+            for p in 0..2u64 { e.request_blocks(p) }
+            if kind == "suspect" { assert e.peers[0].pending.len() == 3 } else { assert e.peers[0].pending[0].piece == 0 }
+            close_fakes(mut e)
+        }
+    }
+}
+
+test "a fast peer takes over what a player waits for from one that stopped sending" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let e = waiting_player(2)?
+        e.request_blocks(0)
+        assert asked_for(e, 0, 0)
+        e.now += 2 * SECOND
+        give_speed(mut e, 1, 1_000_000)
+        e.request_blocks(1)
+        assert !asked_for(e, 0, 0) && e.peers[0].withdrawn.len() == 3 && asked_for(e, 1, 0)
+        // One of them comes after all, before the fast peer has sent it.
+        let late = e.peers[0].withdrawn[0]
+        assert e.on_block(0, 0, late, Vec.filled<u8>(16384, 1)) && e.torrents[0].picker.partial_bytes() == 16384
+        assert !e.peers[1].pending.contains(late)
+        close_fakes(mut e)
+    }
+}
+
+test "a suspect can't keep a piece to itself that a player waits for" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let e = waiting_player(2)?
+        e.torrents[0].picker.urgent = []
+        e.peers[0].suspect = true
+        e.request_blocks(0)
+        let piece = e.peers[0].pending[0].piece
+        assert e.on_block(0, 0, e.peers[0].pending[0], Vec.filled<u8>(16384, 1)) && e.peers[0].pending.len() == 3
+        e.torrents[0].picker.urgent = [bloodrent.pieces.Stretch { from: piece.to_u64(), to: piece.to_u64() + 1, soon: true }]
+        e.now += 2 * SECOND
+        give_speed(mut e, 1, 1_000_000)
+        e.request_blocks(1)
+        // All of it comes from the other one, so that the suspect's part can't spoil it.
+        let theirs: u64 = 0
+        for b in e.peers[1].pending { if b.piece == piece { theirs += 1 } }
+        assert theirs == 4 && !asked_for(e, 0, piece) && e.torrents[0].picker.partial_bytes() == 0
+        close_fakes(mut e)
+    }
+}
+
+test "of a block that several were asked for, the first copy is enough" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let e = waiting_player(2)?
+        e.torrents[0].picker.urgent = [bloodrent.pieces.Stretch { from: 0, to: 1, late: true }]
+        for p in 0..2u64 { e.request_blocks(p) }
+        let b = bloodrent.wire.Block { piece: 0, begin: 0, len: 16384 }
+        assert e.peers[0].pending.contains(b) && e.peers[1].pending.contains(b)
+        assert e.on_block(1, 0, b, Vec.filled<u8>(16384, 1))
+        assert !e.peers[0].pending.contains(b) && e.peers[0].withdrawn == [b]
+        close_fakes(mut e)
     }
 }

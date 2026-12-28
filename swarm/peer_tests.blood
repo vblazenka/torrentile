@@ -1,0 +1,75 @@
+namespace bloodrent.peer
+
+const BLOCK: u64 = 16384
+
+fn block(i: u64) -> bloodrent.wire.Block { bloodrent.wire.Block { piece: i.to_u32(), begin: 0, len: 16384 } }
+
+/// A peer that was asked for `n` blocks at `now`.
+fn asked(n: u64, now: u64) -> Peer {
+    let p = Peer { serial: 1, fd: -1, addr: .None, incoming: false, torrent: 1, phase: .Ready, opened: 0, heard: 0, spoke: 0, has: bloodrent.pieces.Bitfield.new(0) }
+    for i in 0..n { p.ask(block(i), now) }
+    p
+}
+
+test "little is expected of a peer the longer it is silent, and much of one that sends" {
+    let p = asked(4, SECOND)
+    assert p.time_for(1, SECOND) < SECOND / 10
+    assert p.time_for(1, 2 * SECOND) >= SECOND && p.time_for(4, 3 * SECOND) >= 4 * SECOND
+    assert p.time_for(1, 21 * SECOND) >= 10 * SECOND
+    // One megabyte in half a second.
+    for i in 0..4u64 {
+        assert !p.arrived(block(i))
+        p.down.add(262_144)
+    }
+    p.progress = SECOND + SECOND / 2
+    assert p.expected(p.progress) > 2_000_000 && p.pipeline(p.progress, true) > 120
+    // What it does later counts, not what it did at first.
+    for _ in 0..5 { p.down.tick() }
+    p.ask(block(9), 6 * SECOND)
+    assert p.expected(8 * SECOND) < 10_000 && p.pipeline(8 * SECOND, true) == 3
+}
+
+test "a rest is not held against a peer, unless it sent nothing before it" {
+    for (sent, kept) in [(BLOCK, false), (0u64, true)] {
+        let p = asked(1, SECOND)
+        p.down.add(sent)
+        p.withdraw(block(0), 2 * SECOND)
+        p.forget_withdrawn(8 * SECOND)
+        for _ in 0..5 { p.down.tick() }
+        p.ask(block(1), 30 * SECOND)
+        assert (p.time_for(1, 30 * SECOND) > SECOND) == kept
+    }
+}
+
+test "after a jump a peer is asked for little until it shows whether it dropped the old requests" {
+    let p = asked(100, SECOND)
+    p.down.add(100 * BLOCK)
+    let now = 2 * SECOND
+    let depth = p.pipeline(now, true)
+    assert depth == 102 && p.room(now, true) == 0
+    for i in 0..100u64 { p.withdraw(block(i), now) }
+    let few = p.room(now, true)
+    assert few == depth / 4
+    for i in 0..few { p.ask(block(200 + i), now) }
+    assert p.room(now, true) == 0
+    // Whether the old ones still come first is not clear at once.
+    assert p.time_for(1, now) < SECOND / 10 && p.time_for(1, now + SECOND) > SECOND
+    // It sends them all the same.
+    assert p.arrived(block(0)) && !p.arrived(block(0)) && p.withdrawn.len() == 99 && p.room(now, true) == 0
+    // It has got to a new one, so nothing old is left.
+    assert !p.arrived(block(200)) && p.withdrawn.is_empty() && p.room(now, true) > few
+}
+
+test "a request that is older than the ones taken back says nothing about them" {
+    let p = asked(3, SECOND)
+    p.withdraw(block(1), SECOND)
+    p.ask(block(7), SECOND)
+    assert !p.arrived(block(0)) && !p.arrived(block(2)) && p.withdrawn.len() == 1
+    assert !p.arrived(block(7)) && p.withdrawn.is_empty()
+    // Nor does silence for ever.
+    p.withdraw(block(8), SECOND)
+    p.forget_withdrawn(5 * SECOND)
+    assert p.withdrawn.len() == 1
+    p.forget_withdrawn(7 * SECOND)
+    assert p.withdrawn.is_empty()
+}

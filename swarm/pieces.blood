@@ -89,6 +89,8 @@ pub enum Received {
 pub struct Stretch {
     pub from: u64
     pub to: u64
+    /// So soon that it matters which peer is asked.
+    pub soon: bool = false
     /// The player has waited for the first of them too long, so everyone who has it is asked.
     pub late: bool = false
 }
@@ -203,15 +205,17 @@ priv fn Picker.block(p: Picker, piece: u64, index: u64) -> bloodrent.wire.Block 
 /// Pieces already started come first, so they finish and can be shared. Then the rarest piece starts,
 /// so that no piece disappears when a peer leaves. At the very end every missing block is on its way
 /// from someone, and one slow peer could hold up the whole download, so blocks are asked for twice.
-pub fn Picker.pick(mut p: Picker, has: Bitfield, count: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>) {
+///
+/// The pieces in `avoid` are left to other peers.
+pub fn Picker.pick(mut p: Picker, has: Bitfield, count: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>, avoid: Vec<u64> = []) {
     let want = out.len() + count
-    if !p.urgent.is_empty() { p.pick_urgent(has, want, pending, mut out) }
+    if !p.urgent.is_empty() { p.pick_urgent(has, want, pending, mut out, avoid) }
     for k in 0..p.partials.len() {
         if out.len() >= want { return }
-        if p.partials[k].only is .None && has.has(p.partials[k].piece) { p.take_missing(k, want, mut out) }
+        if p.partials[k].only is .None && has.has(p.partials[k].piece) && !avoid.contains(p.partials[k].piece) { p.take_missing(k, want, mut out) }
     }
     while out.len() < want {
-        let .Some(piece) = p.rarest(has) else { break }
+        let .Some(piece) = p.rarest(has, avoid) else { break }
         if !p.start(piece, .None) { break }
         p.take_missing(p.partials.len() - 1, want, mut out)
     }
@@ -219,14 +223,14 @@ pub fn Picker.pick(mut p: Picker, has: Bitfield, count: u64, pending: Vec<bloodr
 }
 
 /// Like `pick`, for a peer under suspicion after a piece with a wrong hash. It gets one piece to
-/// itself, so that the hash shows whether it sends good data.
-pub fn Picker.pick_alone(mut p: Picker, has: Bitfield, count: u64, who: u64, mut out: Vec<bloodrent.wire.Block>) {
+/// itself, so that the hash shows whether it sends good data. It gets none of `avoid`.
+pub fn Picker.pick_alone(mut p: Picker, has: Bitfield, count: u64, who: u64, mut out: Vec<bloodrent.wire.Block>, avoid: Vec<u64> = []) {
     let want = out.len() + count
     if p.partials.find_index({ x => x.only == .Some(who) }) is .Some(k) { return p.take_missing(k, want, mut out) }
-    let next = p.rarest(has)
+    let next = p.rarest(has, avoid)
     if next is .None {
         // Everything is started. Take a piece that nobody is working on, from the beginning.
-        let .Some(k) = p.partials.find_index({ x => x.only is .None && has.has(x.piece) && !x.blocks.contains(.Requested) }) else { return }
+        let .Some(k) = p.partials.find_index({ x => x.only is .None && has.has(x.piece) && !avoid.contains(x.piece) && !x.blocks.contains(.Requested) }) else { return }
         next = .Some(p.partials[k].piece)
         let _ = p.partials.try_remove(k)
     }
@@ -235,7 +239,7 @@ pub fn Picker.pick_alone(mut p: Picker, has: Bitfield, count: u64, who: u64, mut
 }
 
 /// Appends blocks of the urgent pieces, in order, until `out` has `want`.
-priv fn Picker.pick_urgent(mut p: Picker, has: Bitfield, want: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>) {
+priv fn Picker.pick_urgent(mut p: Picker, has: Bitfield, want: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>, avoid: Vec<u64> = []) {
     for s in p.urgent.clone() {
         let first = true
         for piece in s.from..std.num.min(s.to, p.have.len()) {
@@ -243,7 +247,7 @@ priv fn Picker.pick_urgent(mut p: Picker, has: Bitfield, want: u64, pending: Vec
             if p.have.has(piece) || !p.wants(piece) { continue }
             let late = s.late && first
             first = false
-            if !has.has(piece) { continue }
+            if !has.has(piece) || !late && avoid.contains(piece) { continue }
             let at = p.partials.find_index({ x => x.piece == piece })
             if at is .None {
                 // No memory for another piece. What `pick` does next is to finish the ones there are.
@@ -265,6 +269,21 @@ pub fn Picker.is_urgent(p: Picker, piece: u64) -> bool {
 /// Whether `who` may send blocks of `piece` although it is under suspicion.
 pub fn Picker.is_alone(p: Picker, piece: u64, who: u64) -> bool {
     p.partials.find_index({ x => x.piece == piece && x.only == .Some(who) }) is .Some(_)
+}
+
+/// The peer that has `piece` to itself, if any, and how many bytes of it are missing.
+pub fn Picker.owner(p: Picker, piece: u64) -> Option<(u64, u64)> {
+    let k = p.partials.find_index({ x => x.piece == piece })?
+    let who = p.partials[k].only?
+    .Some((who, p.piece_size(piece).saturating_sub(p.partials[k].received * bloodrent.wire.BLOCK_LEN)))
+}
+
+/// Throws away what has arrived of `piece`, so that anyone can start it.
+pub fn Picker.discard(mut p: Picker, piece: u64) { p.partials.retain({ x => x.piece != piece }) }
+
+/// Makes room for a block of `piece` that comes although nobody is asked for it any more.
+pub fn Picker.expect(mut p: Picker, piece: u64) {
+    if piece < p.have.len() && p.wants(piece) && !p.have.has(piece) && !p.is_started(piece) { let _ = p.start(piece, .None) }
 }
 
 /// Starts `piece`. When memory is short, unfinished pieces that nobody is working on make room, those
@@ -302,13 +321,13 @@ priv fn Picker.take_missing(mut p: Picker, k: u64, want: u64, mut out: Vec<blood
 
 /// The rarest piece nobody has started that a peer with `has` could give us. Ties break at random, so
 /// peers that start together don't all fetch the same piece.
-priv fn Picker.rarest(mut p: Picker, has: Bitfield) -> Option<u64> {
+priv fn Picker.rarest(mut p: Picker, has: Bitfield, avoid: Vec<u64>) -> Option<u64> {
     let best: Option<u64> = .None
     let best_count = std.u32.MAX
     let ties: u64 = 0
     for i in 0..p.availability.len() {
         let n = p.availability[i]
-        if n > best_count || !p.wanted.has(i) || p.have.has(i) || !has.has(i) || p.is_started(i) { continue }
+        if n > best_count || !p.wanted.has(i) || p.have.has(i) || !has.has(i) || p.is_started(i) || avoid.contains(i) { continue }
         if n < best_count {
             best_count = n
             ties = 0

@@ -275,13 +275,19 @@ fn Engine.close(mut e: Engine, p: u64) needs { std.sys.Net, std.sys.Poll } {
 fn Engine.release(mut e: Engine, p: u64) {
     let .Some(t) = e.find(e.peers[p].torrent) else { return }
     for b in e.peers[p].pending { e.torrents[t].picker.release(b) }
-    e.peers[p].pending.clear()
+    e.peers[p].forget_requests()
 }
 
 /// Cancels what we asked peer `p` for.
 fn Engine.take_back(mut e: Engine, p: u64) {
-    for b in e.peers[p].pending { bloodrent.wire.push_cancel(mut e.peers[p].tx, b) }
-    e.release(p)
+    let .Some(t) = e.find(e.peers[p].torrent) else { return }
+    for b in e.peers[p].pending.clone() { e.withdraw(p, t, b) }
+}
+
+/// Takes back the request for `b`, which peer `p` was asked for, and lets others be asked for it.
+fn Engine.withdraw(mut e: Engine, p: u64, t: u64, b: bloodrent.wire.Block) {
+    e.peers[p].withdraw(b, e.now)
+    e.torrents[t].picker.release(b)
 }
 
 pub fn Engine.close_peers_of(mut e: Engine, id: u64) needs { std.sys.Net, std.sys.Poll } {
@@ -436,6 +442,7 @@ fn Engine.tend_peer(mut e: Engine, p: u64) needs { std.sys.Net, std.sys.Poll } {
         e.peers[p].snubbed = true
         e.take_back(p)
     }
+    e.peers[p].forget_withdrawn(e.now)
     // Nobody else may finish the piece of a suspect, so it can't take for ever.
     if e.peers[p].suspect && !e.peers[p].pending.is_empty() && e.find(e.peers[p].torrent) is .Some(t) {
         let allowed = 30 + e.torrents[t].info.piece_len / 32768
