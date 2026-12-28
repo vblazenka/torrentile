@@ -1,0 +1,179 @@
+/// A BitTorrent client with a window.
+///
+///   bloodrent [--dir FOLDER] [--state FOLDER] [--no-window] [FILE.torrent | MAGNET]...
+namespace bloodrent
+
+const HELP: str = """
+    bloodrent [options] [FILE.torrent | MAGNET]...
+
+      --dir FOLDER     where new downloads go (default: the last one, or ~/Downloads)
+      --state FOLDER   where the list of torrents is kept
+      --no-window      download without a window, print progress, and exit when done
+      --seed           with --no-window: go on sharing until interrupted
+      --no-dht         find peers only through trackers and other peers
+      --help           show this text
+    """
+
+/// How many slow jobs, such as announces, can run at once.
+const WORKERS: u64 = 6
+
+/// The command line makes no sense.
+struct BadUsage { message: str }
+
+struct Options {
+    /// Where new downloads go; if not given, where they went last time.
+    dir: Option<str> = .None
+    state: str
+    window: bool = true
+    /// Without a window: keep going when everything is complete.
+    seed: bool = false
+    dht: bool = true
+    help: bool = false
+    add: Vec<str> = []
+}
+
+/// Reads the command line. `home` is the user's home folder.
+fn parse_options(args: Vec<str>, home: str) -> Options fails { BadUsage } {
+    let o = Options { state: std.path.join(home, "Library/Application Support/bloodrent") }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "--no-window" {
+            o.window = false
+        } else if a == "--seed" {
+            o.seed = true
+        } else if a == "--no-dht" {
+            o.dht = false
+        } else if a == "--help" || a == "-h" {
+            o.help = true
+        } else if a.starts_with("--") {
+            if i >= args.len() { fail BadUsage { message: "$a needs a value" } }
+            let value = args[i].clone()
+            i += 1
+            match a {
+                "--dir" => { o.dir = .Some(move value) }
+                "--state" => { o.state = move value }
+                // For the window library.
+                "--headless-render" | "--frames" => {}
+                _ => fail BadUsage { message: "unknown option $a" }
+            }
+        } else {
+            o.add.push(a.clone())
+        }
+    }
+    o
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio
+        std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live
+        bloodrent.engine.Names.Live, http.DnsLookup, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live
+        // Most trackers still use plain HTTP.
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true }), std.tasks.PoolTasks
+    } {
+        let home = std.sys.Env.var("HOME") ?? "."
+        let options = parse_options(std.os.args(), home) catch {
+            BadUsage { message } => {
+                std.sys.Stdio.eprintln("bloodrent: $message\n\n$HELP")
+                return 2
+            }
+        }
+        if options.help {
+            say(HELP)
+            return 0
+        }
+        run(options, home) catch {
+            std.sys.IoError { kind, path } => {
+                std.sys.Stdio.eprintln("bloodrent: $path: ${kind.message()}")
+                1
+            }
+            std.os.Errno { code } => {
+                std.sys.Stdio.eprintln("bloodrent: could not start (error $code)")
+                1
+            }
+        }
+    }
+}
+
+fn run(options: Options, home: str) -> u8 needs { bloodrent.engine.Names, http.Client, ui.WindowHost, ui.desktop.Host, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+    // A peer that hangs up must not end the program.
+    std.sys.Process.ignore_sigpipe()
+    let wanted = options.dir ?? bloodrent.resume.load_folder(options.state) ?? std.path.join(home, "Downloads")
+    std.sys.Fs.make_dir_all(wanted)?
+    let dir = std.sys.Fs.resolve(wanted)?
+    let seed = std.bytes.load_u64_le(std.sys.Random.bytes(8)?, 0)
+    let session = bloodrent.session.Session.open()?
+    scope {
+        let engine = fork { session.run_engine(options.state, seed, options.dht) }
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..WORKERS { workers.push_linear(fork { session.run_jobs() }) }
+        for what in options.add { session.send(.Add { what: absolute(what), dir: dir.clone() }) }
+        if options.window { show_window(session, options.state, dir) } else { show_progress(session, options.seed) }
+        session.send(.Quit)
+        std.tasks.Task.join_ok(move engine)
+        // Tell the trackers we left, but don't keep the user waiting for a slow one.
+        let patience = std.sys.Clock.now() + 3 * bloodrent.engine.SECOND
+        while session.is_working() && std.sys.Clock.now() < patience { std.sys.Clock.sleep(std.time.millis(20)) }
+        if session.is_working() { std.sys.Process.exit(0) }
+        session.stop_jobs()
+        for t in move workers { std.tasks.Task.join_ok(move t) }
+    }
+    session.release()
+    0
+}
+
+/// Torrents outlive the folder the program was started in.
+fn absolute(what: str) -> str needs { std.sys.Fs } {
+    if what.starts_with("magnet:") { what.clone() } else { std.sys.Fs.resolve(what) catch { _ => what.clone() } }
+}
+
+/// Runs the window until the user closes it.
+fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str) needs { std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
+    let runner = ui.app.Runner.open<ui.app.Main, bloodrent.ui.Msg>()
+    defer runner.close()
+    let state = bloodrent.ui.State.new(dir)
+    // The first report comes within milliseconds. Without it the window would open with an empty list.
+    let patience = std.sys.Clock.now() + bloodrent.engine.SECOND
+    while std.sys.Clock.now() < patience {
+        if session.latest() is .Some(snap) {
+            state.receive(snap)
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    while runner.next(mut state, bloodrent.ui.shell, bloodrent.ui.draw, { mut s, move m, mut cmds =>
+        let tick = m is .Tick
+        let folder = s.download_dir.clone()
+        bloodrent.ui.on(mut s, move m, mut cmds)
+        if tick {
+            // Nothing new: the same again, but its messages were already shown.
+            s.receive(session.latest() ?? bloodrent.view.Snapshot { notices: [], ..std.mem.take(mut s.snap) })
+        }
+        if s.download_dir != folder {
+            bloodrent.resume.save_folder(state_dir, s.download_dir) catch { e => s.notify("The folder will be forgotten when you quit: ${e.kind.message()}") }
+        }
+        for c in std.mem.take(mut s.outbox) { session.send(c.clone()) }
+    }) {}
+}
+
+/// Prints progress once a second until every torrent is complete, paused or failed; forever with `seed`.
+fn show_progress(session: bloodrent.session.Session, seed: bool) needs { std.sys.Clock, std.sys.Stdio } {
+    let seen = false
+    while true {
+        std.sys.Clock.sleep(std.time.millis(1000))
+        let .Some(snap) = session.latest() else { continue }
+        if !seen { say("Listening on port ${snap.port}") }
+        for n in snap.notices { say(n) }
+        let busy = false
+        for t in snap.torrents {
+            say("${t.name}: ${t.status} ${bloodrent.text.percent(t.done, t.size)} of ${bloodrent.text.size(t.size)}, down ${bloodrent.text.speed(t.down)}, up ${bloodrent.text.speed(t.up)}, ${t.peers} peers${if t.error.is_empty() { "" } else { ", ${t.error}" }}")
+            if t.status == .Checking || t.status == .FetchingInfo || t.status == .Downloading { busy = true }
+        }
+        if seen && !busy && !seed { return }
+        seen = true
+    }
+}
+
+fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
