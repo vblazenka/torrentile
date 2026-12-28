@@ -5,5 +5,5 @@
 2 file all
 2 file 2
 5 toggle
-10 file all
-16 quit
+12 file all
+18 quit
