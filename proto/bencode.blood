@@ -1,0 +1,177 @@
+/// Bencode (BEP 3): the encoding of `.torrent` files, tracker replies and extension messages.
+namespace bloodrent.bencode
+
+/// How deeply lists and dictionaries may nest. Real torrents use 4 or 5 levels; the limit keeps
+/// hostile input from overflowing the stack.
+pub const MAX_DEPTH: u64 = 32
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The input ended inside a value.
+    Truncated
+    Malformed { at: u64 }
+    TooDeep
+}
+
+/// A decoded value and the bytes it came from: `input[from..to]`. An info hash covers those raw
+/// bytes, so they must not be re-encoded.
+pub struct Value {
+    pub node: Node
+    pub from: u64
+    pub to: u64
+}
+
+pub enum Node {
+    Int(i64)
+    Bytes(Vec<u8>)
+    List(Vec<Value>)
+    Dict(Vec<Entry>)
+}
+
+pub struct Entry {
+    pub key: Vec<u8>
+    pub value: Value
+}
+
+/// Decodes one value that fills all of `input`.
+pub fn decode(input: [u8]) -> Value fails { Error } {
+    let v = decode_prefix(input)?
+    if v.to != input.len() { fail Error.Malformed { at: v.to } }
+    v
+}
+
+/// Decodes the value at the start of `input`. `ut_metadata` puts raw bytes after it, at `to`.
+pub fn decode_prefix(input: [u8]) -> Value fails { Error } {
+    value_at(input, 0, 0)?
+}
+
+priv fn value_at(input: [u8], at: u64, depth: u64) -> Value fails { Error } {
+    if depth > MAX_DEPTH { fail .TooDeep }
+    if at >= input.len() { fail .Truncated }
+    let head = input[at]
+    if head == 'i' {
+        let (n, to) = int_until(input, at + 1, 'e')?
+        return Value { node: .Int(n), from: at, to }
+    }
+    if head >= '0' && head <= '9' {
+        let (bytes, to) = string_at(input, at)?
+        return Value { node: .Bytes(move bytes), from: at, to }
+    }
+    if head == 'l' {
+        let items: Vec<Value> = []
+        let pos = at + 1
+        while peek(input, pos)? != 'e' {
+            let item = value_at(input, pos, depth + 1)?
+            pos = item.to
+            items.push(move item)
+        }
+        return Value { node: .List(move items), from: at, to: pos + 1 }
+    }
+    if head == 'd' {
+        let entries: Vec<Entry> = []
+        let pos = at + 1
+        while peek(input, pos)? != 'e' {
+            let (key, after) = string_at(input, pos)?
+            let value = value_at(input, after, depth + 1)?
+            pos = value.to
+            entries.push(Entry { key: move key, value: move value })
+        }
+        return Value { node: .Dict(move entries), from: at, to: pos + 1 }
+    }
+    fail Error.Malformed { at }
+}
+
+priv fn peek(input: [u8], at: u64) -> u8 fails { Error } {
+    if at >= input.len() { fail .Truncated }
+    input[at]
+}
+
+/// The integer at `at` and the position after its `end` byte.
+priv fn int_until(input: [u8], at: u64, end: u8) -> (i64, u64) fails { Error } {
+    let pos = at
+    let negative = peek(input, pos)? == '-'
+    if negative { pos += 1 }
+    let first = pos
+    let n: i64 = 0
+    while peek(input, pos)? != end {
+        let c = input[pos]
+        if c < '0' || c > '9' { fail Error.Malformed { at: pos } }
+        let digit = (c - '0').to_i64()
+        if n > (std.i64.MAX - digit) / 10 { fail Error.Malformed { at: pos } }
+        n = n * 10 + digit
+        pos += 1
+    }
+    if pos == first { fail Error.Malformed { at: pos } }
+    (if negative { -n } else { n }, pos + 1)
+}
+
+/// The string at `at` and the position after it. The length is checked against what is left, so a
+/// huge claimed length allocates nothing.
+priv fn string_at(input: [u8], at: u64) -> (Vec<u8>, u64) fails { Error } {
+    let (len, start) = int_until(input, at, ':')?
+    if len < 0 { fail Error.Malformed { at } }
+    let n = len.to_u64()
+    if n > input.len() - start { fail .Truncated }
+    (input[start..start + n].to_vec(), start + n)
+}
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool { a == b }
+
+/// The value under `key`, or `.None` when `v` isn't a dictionary or lacks the key.
+pub fn Value.get(v: Value, key: str) -> Option<view Value> {
+    let .Dict(entries) = v.node else { return .None }
+    for i in 0..entries.len() {
+        if same_bytes(entries[i].key, key) { return .Some(entries[i].value) }
+    }
+    .None
+}
+
+pub fn Value.int(v: Value) -> Option<i64> {
+    if v.node is .Int(n) { .Some(n) } else { .None }
+}
+
+/// The bytes of a string, copied out.
+pub fn Value.bytes(v: Value) -> Option<Vec<u8>> {
+    if v.node is .Bytes(b) { .Some(b.clone()) } else { .None }
+}
+
+/// A string as text. Bytes that aren't UTF-8 become U+FFFD.
+pub fn Value.text(v: Value) -> Option<str> {
+    if v.node is .Bytes(b) { .Some(std.text.from_utf8_lossy(b)) } else { .None }
+}
+
+pub fn Value.items(v: Value) -> Option<view Vec<Value>> {
+    if v.node is .List(xs) { .Some(xs) } else { .None }
+}
+
+pub fn Value.get_int(v: Value, key: str) -> Option<i64> {
+    if v.get(key) is .Some(x) { x.int() } else { .None }
+}
+
+/// The non-negative integer under `key`.
+pub fn Value.get_u64(v: Value, key: str) -> Option<u64> {
+    if v.get_int(key) is .Some(n) && n >= 0 { .Some(n.to_u64()) } else { .None }
+}
+
+pub fn Value.get_bytes(v: Value, key: str) -> Option<Vec<u8>> {
+    if v.get(key) is .Some(x) { x.bytes() } else { .None }
+}
+
+pub fn Value.get_text(v: Value, key: str) -> Option<str> {
+    if v.get(key) is .Some(x) { x.text() } else { .None }
+}
+
+/// Writes bencode. The caller writes dictionary keys in sorted order, as the format demands.
+pub fn push_int(mut out: std.bytes.Bytes, n: i64) {
+    out.push_byte('i')
+    out.push_i64(n)
+    out.push_byte('e')
+}
+
+pub fn push_bytes(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_u64(bytes.len())
+    out.push_byte(':')
+    out.push_bytes(bytes)
+}
+
+pub fn push_str(mut out: std.bytes.Bytes, s: str) { push_bytes(mut out, s) }

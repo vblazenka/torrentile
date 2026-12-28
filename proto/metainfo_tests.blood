@@ -1,0 +1,78 @@
+namespace bloodrent.meta
+
+/// An `info` dictionary whose files are `files` in raw bencode, with `pieces` zeroed hashes.
+priv fn info_with(files: str, pieces: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("d$files")
+    out.push_str("4:name5:album12:piece lengthi16384e6:pieces")
+    bloodrent.bencode.push_bytes(mut out, Vec.filled<u8>(pieces * 20, 0))
+    out.push_byte('e')
+    out
+}
+
+priv fn refusal(raw: [u8]) -> str {
+    try { let _ = parse_info(raw)?; "accepted" } catch { e => "$e" }
+}
+
+test "files lie end to end and the last piece is short" {
+    let info = parse_info(info_with("5:filesld6:lengthi20000e4:pathl1:a5:b.txteed6:lengthi5e4:pathl1:ceee", 2))?
+    assert info.piece_count() == 2
+    assert info.total == 20005
+    assert info.files[0].path == "album/a/b.txt" && info.files[0].offset == 0
+    assert info.files[1].path == "album/c" && info.files[1].offset == 20000
+    assert info.piece_size(0) == 16384
+    assert info.piece_size(1) == 3621
+}
+
+test "a path that leaves the download folder is refused" {
+    for part in ["2:..", "1:.", "0:", "6:../etc", "4:/etc", "3:a\\b"] {
+        let r = refusal(info_with("5:filesld6:lengthi5e4:pathl${part}eee", 1))
+        assert r.contains("UnsafePath")
+    }
+}
+
+test "the hash count must match the size" {
+    assert refusal(info_with("6:lengthi16384e", 1)) == "accepted"
+    assert refusal(info_with("6:lengthi16385e", 1)).contains("does not match")
+    assert refusal(info_with("6:lengthi0e", 0)).contains("empty")
+}
+
+test "a torrent file yields its hash and every tracker once" {
+    let info = info_with("6:lengthi5e", 1)
+    let file = std.bytes.Bytes.new()
+    file.push_str("d8:announce14:http://old/ann13:announce-listll14:http://one/annel13:udp://two:80/14:http://one/annel8:ws://x/yee4:info")
+    file.push_bytes(info)
+    file.push_byte('e')
+    let src = parse_torrent(file)?
+    assert src.name == "album"
+    assert src.hash == InfoHash.of(info)
+    assert src.trackers.len() == 2
+    assert src.trackers[0] == "http://one/ann" && src.trackers[1] == "udp://two:80/"
+}
+
+test "SHA-1 of a known input" {
+    assert InfoHash.of(b"abc").hex() == "a9993e364706816aba3e25717850c26c9cd0d89d"
+}
+
+test "a magnet link gives the hash, name, trackers and peers" {
+    let hex = "a9993e364706816aba3e25717850c26c9cd0d89d"
+    let src = parse_magnet("magnet:?xt=urn:btih:$hex&dn=My+File%20%231&tr=udp%3A%2F%2Ft.example%3A80&tr.1=http%3A%2F%2Fb%2Fa&x.pe=10.0.0.1:6881")?
+    assert src.hash.hex() == hex
+    assert src.name == "My File #1"
+    assert src.trackers.len() == 2 && src.trackers[0] == "udp://t.example:80"
+    assert src.peers.len() == 1 && src.peers[0].port() == 6881
+    assert src.info_bytes.is_empty()
+}
+
+test "a base32 magnet hash equals its hex form" {
+    let src = parse_magnet("magnet:?xt=urn:btih:VGMT4NSHA2AWVOR6EVYXQUGCNSONBWE5")?
+    assert src.hash.hex() == "a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert src.name == src.hash.hex()
+}
+
+test "links without a usable hash are refused" {
+    for bad in ["http://x/", "magnet:?dn=x", "magnet:?xt=urn:btih:abc", "magnet:?xt=urn:btmh:1220aa"] {
+        let r = try { let _ = parse_magnet(bad)?; "accepted" } catch { e => "$e" }
+        assert r.contains("Invalid")
+    }
+}

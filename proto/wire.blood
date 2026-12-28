@@ -1,0 +1,177 @@
+/// The peer wire protocol: handshake, messages and the extension protocol (BEP 3, 9, 10 and 11).
+namespace bloodrent.wire
+
+pub const HANDSHAKE_LEN: u64 = 68
+priv const PROTOCOL: str = "\x13BitTorrent protocol"
+
+/// How much of a piece one request asks for. Peers may refuse to serve anything larger.
+pub const BLOCK_LEN: u64 = 16 * 1024
+
+/// The largest message accepted. A block needs 16 KiB and a bitfield one bit per piece, so 2 MiB
+/// covers torrents of 16 million pieces.
+pub const MAX_MESSAGE: u64 = 2 * 1024 * 1024
+
+/// The ids we ask peers to use for the extensions we understand.
+pub const EXT_METADATA: u8 = 1
+pub const EXT_PEX: u8 = 2
+
+@derive(Copy, Eq, Show)
+pub enum Error { NotBitTorrent, TooLong, Malformed }
+
+@derive(Copy)
+pub struct Handshake {
+    pub hash: bloodrent.meta.InfoHash
+    pub peer_id: [u8; 20]
+    /// The peer speaks the extension protocol (BEP 10).
+    pub extended: bool
+}
+
+/// Part of a piece.
+@derive(Copy, Eq, Show)
+pub struct Block {
+    pub piece: u32
+    pub begin: u32
+    pub len: u32
+}
+
+/// A message. Payloads stay in the receive buffer: `from..to` says where.
+@derive(Copy, Eq, Show)
+pub enum Message {
+    KeepAlive
+    Choke
+    Unchoke
+    Interested
+    NotInterested
+    Have(u32)
+    Bitfield { from: u64, to: u64 }
+    Request(Block)
+    Piece { piece: u32, begin: u32, from: u64, to: u64 }
+    Cancel(Block)
+    Extended { id: u8, from: u64, to: u64 }
+    /// A message id we don't use, which peers may send.
+    Other(u8)
+}
+
+pub fn push_handshake(mut out: std.bytes.Bytes, hash: bloodrent.meta.InfoHash, peer_id: [u8; 20]) {
+    out.push_str(PROTOCOL)
+    // Byte 5, bit 0x10: the extension protocol.
+    out.push_bytes(b"\x00\x00\x00\x00\x00\x10\x00\x00")
+    out.push_bytes(hash.bytes)
+    out.push_bytes(peer_id)
+}
+
+/// The handshake at the start of `rx`, or `.None` until all of it has arrived. A stream that starts
+/// with anything else is refused at its first wrong byte.
+pub fn parse_handshake(rx: [u8]) -> Option<Handshake> fails { Error } {
+    let head = std.num.min(rx.len(), PROTOCOL.len())
+    for i in 0..head {
+        if rx[i] != PROTOCOL.byte(i) { fail .NotBitTorrent }
+    }
+    if rx.len() < HANDSHAKE_LEN { return .None }
+    let .Some(hash) = bloodrent.meta.InfoHash.from_slice(rx[28..48]) else { return .None }
+    let .Some(id) = bloodrent.meta.InfoHash.from_slice(rx[48..68]) else { return .None }
+    .Some(Handshake { hash, peer_id: id.bytes, extended: rx[25] & 0x10 != 0 })
+}
+
+/// The message at `at` and the position after it, or `.None` until all of it has arrived.
+pub fn parse(rx: [u8], at: u64) -> Option<(Message, u64)> fails { Error } {
+    if rx.len() - at < 4 { return .None }
+    let len = std.bytes.load_u32_be(rx, at).to_u64()
+    if len > MAX_MESSAGE { fail .TooLong }
+    if rx.len() - at - 4 < len { return .None }
+    let start = at + 4
+    let end = start + len
+    if len == 0 { return .Some((.KeepAlive, end)) }
+    let id = rx[start]
+    let from = start + 1
+    let size = len - 1
+    let msg: Message = match id {
+        0 if size == 0 => .Choke
+        1 if size == 0 => .Unchoke
+        2 if size == 0 => .Interested
+        3 if size == 0 => .NotInterested
+        4 if size == 4 => .Have(std.bytes.load_u32_be(rx, from))
+        5 => .Bitfield { from, to: end }
+        6 if size == 12 => .Request(block_at(rx, from))
+        7 if size >= 8 => .Piece { piece: std.bytes.load_u32_be(rx, from), begin: std.bytes.load_u32_be(rx, from + 4), from: from + 8, to: end }
+        8 if size == 12 => .Cancel(block_at(rx, from))
+        20 if size >= 1 => .Extended { id: rx[from], from: from + 1, to: end }
+        0 | 1 | 2 | 3 | 4 | 6 | 7 | 8 | 20 => fail .Malformed
+        _ => .Other(id)
+    }
+    .Some((msg, end))
+}
+
+priv fn block_at(rx: [u8], at: u64) -> Block {
+    Block { piece: std.bytes.load_u32_be(rx, at), begin: std.bytes.load_u32_be(rx, at + 4), len: std.bytes.load_u32_be(rx, at + 8) }
+}
+
+priv fn push_head(mut out: std.bytes.Bytes, id: u8, payload: u64) {
+    out.push_u32_be((payload + 1).to_u32())
+    out.push_byte(id)
+}
+
+/// A message that is only an id: choke 0, unchoke 1, interested 2, not interested 3.
+pub fn push_flag(mut out: std.bytes.Bytes, m: Message) {
+    let id: u8 = match m {
+        .Choke => 0
+        .Unchoke => 1
+        .Interested => 2
+        _ => 3
+    }
+    push_head(mut out, id, 0)
+}
+
+pub fn push_keep_alive(mut out: std.bytes.Bytes) { out.push_u32_be(0) }
+
+pub fn push_have(mut out: std.bytes.Bytes, piece: u64) {
+    push_head(mut out, 4, 4)
+    out.push_u32_be(piece.to_u32())
+}
+
+pub fn push_bitfield(mut out: std.bytes.Bytes, bits: [u8]) {
+    push_head(mut out, 5, bits.len())
+    out.push_bytes(bits)
+}
+
+pub fn push_request(mut out: std.bytes.Bytes, b: Block) { push_block(mut out, 6, b) }
+
+pub fn push_cancel(mut out: std.bytes.Bytes, b: Block) { push_block(mut out, 8, b) }
+
+priv fn push_block(mut out: std.bytes.Bytes, id: u8, b: Block) {
+    push_head(mut out, id, 12)
+    out.push_u32_be(b.piece)
+    out.push_u32_be(b.begin)
+    out.push_u32_be(b.len)
+}
+
+/// The start of a piece message; the caller appends `b.len` bytes of data.
+pub fn push_piece_head(mut out: std.bytes.Bytes, b: Block) {
+    push_head(mut out, 7, 8 + b.len.to_u64())
+    out.push_u32_be(b.piece)
+    out.push_u32_be(b.begin)
+}
+
+pub fn push_extended(mut out: std.bytes.Bytes, id: u8, payload: [u8]) {
+    push_head(mut out, 20, 1 + payload.len())
+    out.push_byte(id)
+    out.push_bytes(payload)
+}
+
+/// Appends the addresses in a compact list: 4 bytes of IPv4 and 2 of port each (BEP 23), or 16 and 2
+/// for IPv6 (BEP 7). Port 0 can't be dialed and is skipped.
+pub fn read_compact(bytes: [u8], v6: bool, mut into: Vec<std.sys.SocketAddr>) {
+    let ip: u64 = if v6 { 16 } else { 4 }
+    for i in 0..bytes.len() / (ip + 2) {
+        let at = i * (ip + 2)
+        let port = std.bytes.load_u16_be(bytes, at + ip)
+        if port == 0 { continue }
+        if v6 {
+            let octets: [u8; 16] = [0; 16]
+            for k in 0..16u64 { octets[k] = bytes[at + k] }
+            into.push(std.sys.SocketAddr.v6(std.sys.Ipv6Addr.from_octets(octets), port))
+        } else {
+            into.push(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(std.bytes.load_u32_be(bytes, at)), port))
+        }
+    }
+}

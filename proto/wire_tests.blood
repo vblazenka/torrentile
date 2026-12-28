@@ -1,0 +1,68 @@
+namespace bloodrent.wire
+
+priv fn one(rx: [u8]) -> str {
+    try {
+        match parse(rx, 0)? {
+            .Some((m, to)) => "$m to $to"
+            .None => "incomplete"
+        }
+    } catch { e => "$e" }
+}
+
+test "a handshake survives the round trip and can arrive in pieces" {
+    let hash = bloodrent.meta.InfoHash.of(b"x")
+    let id: [u8; 20] = b"-BL0100-abcdefghijkl"
+    let out = std.bytes.Bytes.new()
+    push_handshake(mut out, hash, id)
+    assert out.len() == HANDSHAKE_LEN
+    assert parse_handshake(out.view_of()[..67])? is .None
+    let .Some(h) = parse_handshake(out)? else { fail Error.Malformed }
+    assert h.hash == hash && h.peer_id == id && h.extended
+}
+
+test "a stream that is not BitTorrent is refused at once" {
+    let r = try { let _ = parse_handshake(b"GET / HTTP/1.1")?; "ok" } catch { e => "$e" }
+    assert r == "Error.NotBitTorrent"
+}
+
+test "every message we write parses back" {
+    let b = Block { piece: 3, begin: 16384, len: 16384 }
+    let out = std.bytes.Bytes.new()
+    push_flag(mut out, .Interested)
+    push_have(mut out, 9)
+    push_request(mut out, b)
+    push_cancel(mut out, b)
+    push_keep_alive(mut out)
+    push_piece_head(mut out, Block { piece: 1, begin: 2, len: 3 })
+    out.push_bytes(b"abc")
+    push_extended(mut out, 7, b"de")
+    let seen: Vec<Message> = []
+    let at: u64 = 0
+    while parse(out, at)? is .Some((m, to)) {
+        seen.push(m)
+        at = to
+    }
+    assert at == out.len()
+    assert seen.len() == 7
+    assert seen[0] == .Interested && seen[1] == .Have(9)
+    assert seen[2] == .Request(b) && seen[3] == .Cancel(b) && seen[4] == .KeepAlive
+    let .Piece { piece, begin, from, to } = seen[5] else { fail Error.Malformed }
+    assert piece == 1 && begin == 2 && std.text.from_utf8_lossy(out.view_of()[from..to]) == "abc"
+    let .Extended { id, from: ef, to: et } = seen[6] else { fail Error.Malformed }
+    assert id == 7 && et - ef == 2
+}
+
+test "partial, oversized and malformed messages" {
+    assert one(b"\x00\x00\x00") == "incomplete"
+    assert one(b"\x00\x00\x00\x05\x04\x00") == "incomplete"
+    assert one(b"\xff\xff\xff\xff\x00") == "Error.TooLong"
+    assert one(b"\x00\x00\x00\x02\x04\x00") == "Error.Malformed"
+    assert one(b"\x00\x00\x00\x02\x63\x00").contains("Other")
+}
+
+test "compact peers decode and port 0 is skipped" {
+    let peers: Vec<std.sys.SocketAddr> = []
+    read_compact(b"\x7f\x00\x00\x01\x1a\xe1\x0a\x00\x00\x02\x00\x00\xff", false, mut peers)
+    assert peers.len() == 1
+    assert peers[0].text() == "127.0.0.1:6881"
+}

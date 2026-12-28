@@ -1,0 +1,54 @@
+namespace bloodrent.bencode
+
+priv fn verdict(input: [u8]) -> str {
+    try { let _ = decode(input)?; "ok" } catch { e => "$e" }
+}
+
+test "a nested value decodes with the span of its raw bytes" {
+    let input: Vec<u8> = b"d4:infod6:lengthi42ee4:name3:abce"
+    let v = decode(input)?
+    let .Some(info) = v.get("info") else { fail Error.Truncated }
+    assert info.get_u64("length") == .Some(42)
+    assert std.text.from_utf8_lossy(input.view_of()[info.from..info.to]) == "d6:lengthi42ee"
+    assert v.get_text("name") == .Some("abc")
+    assert v.get("missing") is .None
+}
+
+test "lists and negative integers decode" {
+    let v = decode(b"li-7e2:hie")?
+    let .Some(items) = v.items() else { fail Error.Truncated }
+    assert items.len() == 2
+    assert items[0].int() == .Some(-7)
+    assert items[1].text() == .Some("hi")
+}
+
+test "input that ends early or is not bencode is refused" {
+    for bad in ["", "i12", "5:abc", "d3:key", "l", "99999999999:x"] {
+        std.test.assert_eq("'$bad'", verdict(bad), "Error.Truncated")
+    }
+    for bad in ["ie", "i-e", "i1x2e", "x", "i1etail", "di1ei2ee", "i99999999999999999999e"] {
+        assert verdict(bad) != "ok"
+        assert verdict(bad) != "Error.Truncated"
+    }
+}
+
+test "deep nesting is refused instead of overflowing the stack" {
+    let deep = std.bytes.Bytes.new()
+    for _ in 0..100_000 { deep.push_byte('l') }
+    assert verdict(deep.view_of()) == "Error.TooDeep"
+}
+
+test "what the writers push decodes to the same values" {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('d')
+    push_str(mut out, "a")
+    push_int(mut out, -5)
+    push_str(mut out, "b")
+    push_bytes(mut out, b"\x00\xff")
+    out.push_byte('e')
+    let v = decode(out.view_of())?
+    assert v.get_int("a") == .Some(-5)
+    assert v.get_u64("a") is .None
+    let .Some(b) = v.get_bytes("b") else { fail Error.Truncated }
+    assert b.len() == 2 && b[1] == 255
+}

@@ -1,0 +1,248 @@
+/// `.torrent` files and magnet links (BEP 3, 9 and 12).
+namespace bloodrent.meta
+
+/// The largest `info` dictionary accepted from a peer. A torrent of a million pieces needs 20 MB of
+/// hashes; anything near that is unusual, and the size comes from an untrusted peer.
+pub const MAX_INFO_LEN: u64 = 32 * 1024 * 1024
+
+pub const MAX_PIECE_LEN: u64 = 256 * 1024 * 1024
+
+@derive(Eq, Show)
+pub enum Error {
+    /// Not a torrent, or a required field is missing or has the wrong type.
+    Invalid { what: str }
+    /// A file path that would leave the download folder.
+    UnsafePath { path: str }
+    /// BitTorrent v2-only torrents have no SHA-1 piece hashes.
+    V2Only
+    HashMismatch
+}
+
+/// What to tell the user, as the end of a sentence.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .Invalid { what } => what.clone()
+        .UnsafePath { path } => "it contains an unsafe file name (${bloodrent.text.printable(path, 60)})"
+        .V2Only => "it is a BitTorrent v2 torrent, which is not supported"
+        .HashMismatch => "its contents do not match its hash"
+    }
+}
+
+/// The SHA-1 of a torrent's `info` dictionary, which names the torrent everywhere.
+@derive(Copy, Eq, Hash)
+pub struct InfoHash { pub bytes: [u8; 20] }
+
+pub fn InfoHash.of(info: [u8]) -> InfoHash {
+    let h = std.crypto.Sha1.new()
+    h.update(info)
+    let out: [u8; 20] = [0; 20]
+    h.finish_into_wipe(mut out)
+    InfoHash { bytes: out }
+}
+
+/// The hash in `bytes`, or `.None` unless there are exactly 20.
+pub fn InfoHash.from_slice(bytes: [u8]) -> Option<InfoHash> {
+    if bytes.len() != 20 { return .None }
+    let out: [u8; 20] = [0; 20]
+    for i in 0..20u64 { out[i] = bytes[i] }
+    .Some(InfoHash { bytes: out })
+}
+
+pub fn InfoHash.hex(h: InfoHash) -> str {
+    let out = ""
+    for b in h.bytes { std.text.push_hex_u64(mut out, b.to_u64(), 2) }
+    out
+}
+
+/// One file, and where it starts in the torrent's data. The files lie end to end.
+pub struct File {
+    /// Relative to the download folder, with `/` between folders.
+    pub path: str
+    pub offset: u64
+    pub len: u64
+    /// Alignment filler (BEP 47): always zeros, never written to disk.
+    pub pad: bool = false
+}
+
+/// What an `info` dictionary describes.
+pub struct Info {
+    pub name: str
+    pub piece_len: u64
+    /// 20 bytes per piece.
+    pub hashes: Vec<u8>
+    pub files: Vec<File>
+    pub total: u64
+    /// Peers may come only from the torrent's own trackers (BEP 27).
+    pub private_only: bool
+}
+
+/// Stands in until a magnet link's description arrives.
+pub fn Info.unknown() -> Info {
+    Info { name: "", piece_len: 1, hashes: [], files: [], total: 0, private_only: false }
+}
+
+pub fn Info.piece_count(i: Info) -> u64 { i.hashes.len() / 20 }
+
+/// The length of piece `p`: `piece_len`, except that the last one holds only what is left.
+pub fn Info.piece_size(i: Info, p: u64) -> u64 {
+    std.num.min(i.piece_len, i.total - p * i.piece_len)
+}
+
+/// Whether `data` is piece `p`.
+pub fn Info.verify(i: Info, p: u64, data: [u8]) -> bool {
+    let h = InfoHash.of(data)
+    let want = i.hashes.view_of()[p * 20..p * 20 + 20]
+    for k in 0..20u64 {
+        if h.bytes[k] != want[k] { return false }
+    }
+    true
+}
+
+/// A torrent to download, from a `.torrent` file (`info` is known) or a magnet link (it isn't yet).
+pub struct Source {
+    pub hash: InfoHash
+    pub name: str
+    pub trackers: Vec<str>
+    /// The raw `info` dictionary. Empty for a magnet link.
+    pub info_bytes: Vec<u8> = []
+    /// Peers named by the link itself (`x.pe`).
+    pub peers: Vec<std.sys.SocketAddr> = []
+}
+
+priv fn invalid(what: str) -> Error { Error.Invalid { what: what.clone() } }
+
+/// Reads a `.torrent` file. The `info` dictionary is checked too, so `parse_info` can't fail later.
+pub fn parse_torrent(file: [u8]) -> Source fails { Error } {
+    let root = bloodrent.bencode.decode(file) catch { _ => fail invalid("this is not a torrent file") }
+    let .Some(info) = root.get("info") else { fail invalid("the torrent has no info section") }
+    let raw = file[info.from..info.to].to_vec()
+    let parsed = parse_info(raw)?
+    let trackers: Vec<str> = []
+    // `announce-list` replaces `announce` when both are there (BEP 12).
+    if root.get("announce-list") is .Some(tiers) && tiers.items() is .Some(list) {
+        for i in 0..list.len() {
+            if list[i].items() is .Some(tier) {
+                for j in 0..tier.len() { add_tracker(mut trackers, tier[j].text() ?? "") }
+            }
+        }
+    }
+    if trackers.is_empty() { add_tracker(mut trackers, root.get_text("announce") ?? "") }
+    Source { hash: InfoHash.of(raw), name: parsed.name.clone(), trackers: move trackers, info_bytes: move raw }
+}
+
+/// Adds `url` unless it is empty, already there, or of a kind we can't talk to.
+priv fn add_tracker(mut trackers: Vec<str>, url: str) {
+    let u = url.trim()
+    let known = u.starts_with("http://") || u.starts_with("https://") || u.starts_with("udp://")
+    if known && !trackers.contains(u) { trackers.push(move u) }
+}
+
+/// Reads an `info` dictionary, refusing anything that isn't consistent or safe to write to disk.
+pub fn parse_info(raw: [u8]) -> Info fails { Error } {
+    let v = bloodrent.bencode.decode(raw) catch { _ => fail invalid("the info section is damaged") }
+    let piece_len = v.get_u64("piece length") ?? 0
+    if piece_len == 0 || piece_len > MAX_PIECE_LEN { fail invalid("the piece length is out of range") }
+    let hashes = v.get_bytes("pieces") ?? []
+    if hashes.is_empty() && v.get("file tree") is .Some(_) { fail Error.V2Only }
+    if hashes.len() % 20 != 0 { fail invalid("the piece hashes are damaged") }
+    let name = safe_component(v.get_text("name.utf-8") ?? v.get_text("name") ?? "")?
+    let files: Vec<File> = []
+    let total: u64 = 0
+    if v.get("files") is .Some(listed) && listed.items() is .Some(list) {
+        for i in 0..list.len() {
+            let f = list[i]
+            let .Some(len) = f.get_u64("length") else { fail invalid("a file has no length") }
+            let parts = f.get("path.utf-8") ?? f.get("path") ?? fail invalid("a file has no path")
+            let path = file_path(name, parts)?
+            let pad = (f.get_text("attr") ?? "").contains("p")
+            files.push(File { path: move path, offset: total, len, pad })
+            total = total.checked_add(len) catch { _ => fail invalid("the files are too large") }
+        }
+    } else {
+        let .Some(len) = v.get_u64("length") else { fail invalid("the torrent lists no files") }
+        total = len
+        files.push(File { path: name.clone(), offset: 0, len })
+    }
+    if total == 0 { fail invalid("the torrent is empty") }
+    if total > std.i64.MAX.to_u64() { fail invalid("the files are too large") }
+    let pieces = (total - 1) / piece_len + 1
+    if hashes.len() / 20 != pieces { fail invalid("the number of piece hashes does not match the size") }
+    Info { name: move name, piece_len, hashes: move hashes, files: move files, total, private_only: v.get_u64("private") == .Some(1) }
+}
+
+/// `root/a/b` for the path list `["a", "b"]`.
+priv fn file_path(root: str, parts: bloodrent.bencode.Value) -> str fails { Error } {
+    let .Some(list) = parts.items() else { fail invalid("a file path is damaged") }
+    if list.is_empty() { fail invalid("a file has an empty path") }
+    let path = root.clone()
+    for i in 0..list.len() {
+        let part = safe_component(list[i].text() ?? "")?
+        path.push("/")
+        path.push(part)
+    }
+    path
+}
+
+/// One folder or file name, refused if it could point anywhere but inside its folder.
+priv fn safe_component(name: str) -> str fails { Error } {
+    let bad = name.is_empty() || name == "." || name == ".." || name.contains("/") || name.contains("\\") || name.contains("\0")
+    if bad || name.len() > 255 { fail Error.UnsafePath { path: name.clone() } }
+    name.clone()
+}
+
+/// Reads a `magnet:?xt=urn:btih:..` link (BEP 9).
+pub fn parse_magnet(link: str) -> Source fails { Error } {
+    let text = link.trim()
+    if !text.starts_with("magnet:?") { fail invalid("this is not a magnet link") }
+    let hash: Option<InfoHash> = .None
+    let name = ""
+    let trackers: Vec<str> = []
+    let peers: Vec<std.sys.SocketAddr> = []
+    let query = text[8..].clone()
+    for pair in query.split("&") {
+        let eq = pair.find("=") ?? pair.len()
+        let key = pair[..eq].clone()
+        let raw = if eq < pair.len() { pair[eq + 1..].clone() } else { "" }
+        let value = ""
+        std.enc.push_percent_decode_form_lossy(mut value, raw)
+        // `tr.1`, `tr.2` and so on number repeated keys.
+        if key == "xt" || key.starts_with("xt.") {
+            if value.starts_with("urn:btih:") { hash = parse_btih(value[9..]) }
+        } else if key == "dn" {
+            name = move value
+        } else if key == "tr" || key.starts_with("tr.") {
+            add_tracker(mut trackers, value)
+        } else if key == "x.pe" {
+            if (try std.sys.SocketAddr.parse(value)).ok() is .Some(addr) { peers.push(addr) }
+        }
+    }
+    let .Some(h) = hash else { fail invalid("the magnet link has no BitTorrent v1 hash") }
+    if name.is_empty() { name = h.hex() }
+    Source { hash: h, name: move name, trackers: move trackers, peers: move peers }
+}
+
+/// A hash as 40 hex digits or 32 base32 characters.
+priv fn parse_btih(text: str) -> Option<InfoHash> {
+    let out = std.bytes.Bytes.new()
+    if text.len() == 40 {
+        for i in 0..20u64 {
+            let .Some(hi) = std.enc.hex_nibble(text.byte(i * 2)) else { return .None }
+            let .Some(lo) = std.enc.hex_nibble(text.byte(i * 2 + 1)) else { return .None }
+            out.push_byte(hi * 16 + lo)
+        }
+    } else if text.len() == 32 {
+        let bits: u64 = 0
+        let held: u64 = 0
+        for i in 0..32u64 {
+            let c = text.byte(i)
+            let digit: u8 = if c >= 'a' && c <= 'z' { c - 'a' } else if c >= 'A' && c <= 'Z' { c - 'A' } else if c >= '2' && c <= '7' { c - '2' + 26 } else { return .None }
+            bits = ((bits << 5) | digit.to_u64()) & 0xffff
+            held += 5
+            if held >= 8 {
+                held -= 8
+                out.push_byte((bits >> held).to_u8())
+            }
+        }
+    }
+    InfoHash.from_slice(out)
+}
