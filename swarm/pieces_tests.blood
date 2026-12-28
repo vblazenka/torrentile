@@ -181,3 +181,70 @@ test "a full bitfield has no stray bits" {
         assert b.is_full() && Bitfield.from_bytes(b.bytes(), n) is .Some(_)
     }
 }
+
+/// The pieces of `out`, each named once, in the order they come.
+fn order_of(out: Vec<bloodrent.wire.Block>) -> Vec<u64> {
+    let pieces: Vec<u64> = []
+    for b in out {
+        if !pieces.contains(b.piece.to_u64()) { pieces.push(b.piece.to_u64()) }
+    }
+    pieces
+}
+
+test "what a player needs comes first and in order, then the rarest again" {
+    let p = picker(40, 2)
+    p.peer_joined(all(40))
+    // Piece 3 is the rarest, and piece 30 is here already.
+    for i in 0..40u64 { if i != 3 { p.peer_got(i) } }
+    let _ = p.have.set(30)
+    p.urgent = [Stretch { from: 29, to: 32 }, Stretch { from: 0, to: 1 }, Stretch { from: 29, to: 34 }]
+    let out: Vec<bloodrent.wire.Block> = []
+    p.pick(all(40), 12, [], mut out)
+    assert order_of(out) == [29, 31, 0, 32, 33, 3]
+    // Another peer goes on where the first one was given enough.
+    p.urgent = [Stretch { from: 20, to: 30 }]
+    let next: Vec<bloodrent.wire.Block> = []
+    p.pick(all(40), 3, [], mut next)
+    assert order_of(next) == [20, 21] && next.len() == 3
+    let other: Vec<bloodrent.wire.Block> = []
+    p.pick(all(40), 3, [], mut other)
+    assert order_of(other) == [21, 22]
+    // A stretch past the end asks for nothing.
+    p.urgent = [Stretch { from: 39, to: 90 }]
+    let last: Vec<bloodrent.wire.Block> = []
+    p.pick(all(40), 2, [], mut last)
+    assert order_of(last) == [39]
+}
+
+test "a piece that keeps the player waiting is asked for from everyone, other pieces are not" {
+    let p = picker(20, 2)
+    p.urgent = [Stretch { from: 5, to: 7 }]
+    let slow: Vec<bloodrent.wire.Block> = []
+    p.pick(all(20), 4, [], mut slow)
+    let fast: Vec<bloodrent.wire.Block> = []
+    p.pick(all(20), 2, [], mut fast)
+    assert !order_of(fast).contains(5) && !order_of(fast).contains(6)
+    p.urgent = [Stretch { from: 5, to: 7, late: true }]
+    let again: Vec<bloodrent.wire.Block> = []
+    p.pick(all(20), 4, fast, mut again)
+    assert again[0] == slow[0] && again[1] == slow[1] && !order_of(again).contains(6)
+    // Not from the one who was asked already.
+    let same: Vec<bloodrent.wire.Block> = []
+    p.pick(all(20), 2, slow, mut same)
+    assert !order_of(same).contains(5)
+}
+
+test "a player's hurry respects suspects and the memory limit" {
+    let p = picker(20, 4)
+    let alone: Vec<bloodrent.wire.Block> = []
+    p.pick_alone(only(20, 8), 2, 7, mut alone)
+    p.urgent = [Stretch { from: 8, to: 10, late: true }]
+    let out: Vec<bloodrent.wire.Block> = []
+    p.pick(all(20), 4, [], mut out)
+    assert order_of(out) == [9] && p.is_alone(8, 7)
+    p.max_held = 2 * 65536
+    p.urgent = [Stretch { from: 0, to: 20 }]
+    let more: Vec<bloodrent.wire.Block> = []
+    p.pick(all(20), 40, [], mut more)
+    assert p.partials.len() == 2 && more.is_empty()
+}

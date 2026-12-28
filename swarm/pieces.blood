@@ -84,11 +84,24 @@ pub enum Received {
     Complete(Partial)
 }
 
+/// Pieces that a player wants soon, from `from` up to `to`.
+@derive(Copy, Eq, Show)
+pub struct Stretch {
+    pub from: u64
+    pub to: u64
+    /// The player has waited for the first of them too long, so everyone who has it is asked.
+    pub late: bool = false
+}
+
+pub fn Stretch.contains(s: Stretch, piece: u64) -> bool { piece >= s.from && piece < s.to }
+
 pub struct Picker {
     pub have: Bitfield
     /// The pieces to get; all of them, unless the user left files out.
     priv wanted: Bitfield
     pub partials: Vec<Partial>
+    /// What comes before everything else, the most urgent first.
+    pub urgent: Vec<Stretch> = []
     pub max_held: u64 = MAX_HELD
     /// How many connected peers have each piece.
     priv availability: Vec<u32>
@@ -192,6 +205,7 @@ priv fn Picker.block(p: Picker, piece: u64, index: u64) -> bloodrent.wire.Block 
 /// from someone, and one slow peer could hold up the whole download, so blocks are asked for twice.
 pub fn Picker.pick(mut p: Picker, has: Bitfield, count: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>) {
     let want = out.len() + count
+    if !p.urgent.is_empty() { p.pick_urgent(has, want, pending, mut out) }
     for k in 0..p.partials.len() {
         if out.len() >= want { return }
         if p.partials[k].only is .None && has.has(p.partials[k].piece) { p.take_missing(k, want, mut out) }
@@ -218,6 +232,34 @@ pub fn Picker.pick_alone(mut p: Picker, has: Bitfield, count: u64, who: u64, mut
     }
     let .Some(piece) = next else { return }
     if p.start(piece, .Some(who)) { p.take_missing(p.partials.len() - 1, want, mut out) }
+}
+
+/// Appends blocks of the urgent pieces, in order, until `out` has `want`.
+priv fn Picker.pick_urgent(mut p: Picker, has: Bitfield, want: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>) {
+    for s in p.urgent.clone() {
+        let first = true
+        for piece in s.from..std.num.min(s.to, p.have.len()) {
+            if out.len() >= want { return }
+            if p.have.has(piece) { continue }
+            let late = s.late && first
+            first = false
+            if !has.has(piece) { continue }
+            let at = p.partials.find_index({ x => x.piece == piece })
+            if at is .None {
+                // No memory for another piece. What `pick` does next is to finish the ones there are.
+                if !p.start(piece, .None) { return }
+                at = .Some(p.partials.len() - 1)
+            }
+            let .Some(k) = at else { continue }
+            if p.partials[k].only is .Some(_) { continue }
+            p.take_missing(k, want, mut out)
+            if late { p.repeat_piece(k, want, pending, mut out) }
+        }
+    }
+}
+
+pub fn Picker.is_urgent(p: Picker, piece: u64) -> bool {
+    p.urgent.find_index({ s => s.contains(piece) }) is .Some(_)
 }
 
 /// Whether `who` may send blocks of `piece` although it is under suspicion.
@@ -296,12 +338,17 @@ pub fn Picker.is_endgame(p: Picker) -> bool {
 priv fn Picker.repeat_requested(p: Picker, has: Bitfield, want: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>) {
     for k in 0..p.partials.len() {
         if p.partials[k].only is .Some(_) || !has.has(p.partials[k].piece) { continue }
-        for b in 0..p.partials[k].blocks.len() {
-            if out.len() >= want { return }
-            let block = p.block(p.partials[k].piece, b)
-            if p.partials[k].blocks[b] == .Requested && !pending.contains(block) && !out.contains(block) {
-                out.push(block)
-            }
+        p.repeat_piece(k, want, pending, mut out)
+    }
+}
+
+/// Asks once more for the blocks of a piece that others were asked for.
+priv fn Picker.repeat_piece(p: Picker, k: u64, want: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>) {
+    for b in 0..p.partials[k].blocks.len() {
+        if out.len() >= want { return }
+        let block = p.block(p.partials[k].piece, b)
+        if p.partials[k].blocks[b] == .Requested && !pending.contains(block) && !out.contains(block) {
+            out.push(block)
         }
     }
 }
