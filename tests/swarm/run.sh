@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tries the client against an independent BitTorrent swarm in Python, all on 127.0.0.1.
 #   tests/swarm/run.sh [BINARY]     builds one when none is given; takes about 20 seconds
-# Logs and downloads stay in build/swarm. The first run also makes 42 MB of test files there.
+# Logs and downloads stay in build/swarm. The first run also makes 66 MB of test files there.
 set -u
 cd "$(dirname "$0")/../.."
 command -v blood >/dev/null || PATH="$HOME/.blood/bin:$PATH"
@@ -11,7 +11,7 @@ mkdir -p $w; rm -rf $o; mkdir $o
 http=http://127.0.0.1:17000/announce; udp=udp://127.0.0.1:17001
 bin=${1:-}
 if [ -z "$bin" ]; then bin=$w/bloodrent; blood build -o $bin | tail -1 || exit 1; fi
-[ -f $w/accent.torrent ] || python3 $rig/make_torrent.py --out $w --announce $http --announce $udp > $w/make.log || exit 1
+[ -f $w/film.torrent ] || python3 $rig/make_torrent.py --out $w --announce $http --announce $udp > $w/make.log || exit 1
 album=$(awk '/^album hash/{print $3}' $w/make.log)
 magnet="magnet:?xt=urn:btih:$album"; viaudp="&tr=udp%3A%2F%2F127.0.0.1%3A17001"; viahttp="&tr=http%3A%2F%2F127.0.0.1%3A17000%2Fannounce"
 
@@ -25,7 +25,8 @@ start seed-bad    python3 $rig/peer.py --torrent $w/album.torrent  --data $w/pay
 start seed-stall  python3 $rig/peer.py --torrent $w/album.torrent  --data $w/payload --port 17013 --stall --lifetime 90
 start seed-case   python3 $rig/peer.py --torrent $w/case.torrent   --data $w/payload/case.raw --raw --port 17014 --announce --lifetime 90
 start seed-accent python3 $rig/peer.py --torrent $w/accent.torrent --data $w/payload/accent.raw --raw --port 17015 --announce --lifetime 90
-for _ in $(seq 50); do [ "$(cat $o/seed-*.log | grep -c '^seeding')" = 6 ] && break; sleep 0.1; done
+start seed-film   python3 $rig/peer.py --torrent $w/film.torrent   --data $w/payload --port 17016 --announce --rate 3000000 --lifetime 90
+for _ in $(seq 50); do [ "$(cat $o/seed-*.log | grep -c '^seeding')" = 7 ] && break; sleep 0.1; done
 
 failed=0
 verdict() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1 (see $o)"; failed=1; fi; }
@@ -43,6 +44,8 @@ client corrupt 50 $private "$magnet&x.pe=127.0.0.1:17012$viaudp" & corrupt=$!
 client stall 50 $private "$magnet&x.pe=127.0.0.1:17013$viaudp" & stall=$!
 client case 50 $private $w/case.torrent & case=$!
 client accent 5 $private $w/accent.torrent & accent=$!
+start film $bin --no-window --play --no-dht $private --dir $o/film --state $o/film.state $w/film.torrent
+python3 $rig/player.py --log $o/film.log --name film.mp4 --data $w/payload/film.mp4 > $o/player.log 2>&1 & player=$!
 client refused 5 "$magnet&x.pe=127.0.0.1:17011$viahttp$viaudp" & refused=$!
 wait $files     && same $o/files/single.bin $o/files/album;  verdict "torrent files, UDP tracker" $?
 wait $by_magnet && same $o/magnet/album;                     verdict "magnet link, UDP tracker" $?
@@ -57,6 +60,8 @@ wait $case      && cat "$o/case/case/Read.bin" "$o/case/case/read (2).bin" | cmp
 verdict "names that differ in upper and lower case" $?
 wait $accent 2>/dev/null; grep -q "would have the same name" $o/accent.log && ! grep -q "accent is complete" $o/accent.log
 verdict "names that only the disk takes for one" $?
+wait $player
+verdict "a player reads and jumps while a slow download goes on" $?
 wait $refused 2>/dev/null
 grep -q FetchingInfo $o/refused.log && [ ! -e $o/refused/album ] && ! grep -q "port=$(port_of refused) " $o/tracker.log
 verdict "private trackers and peers are refused by default" $?

@@ -4,7 +4,7 @@ Seed:   peer.py --torrent T --data DIR --port P [--announce] [--rate BYTES] [--c
 Leech:  peer.py --leech (--torrent T | --hash HEX) --out DIR --port P (--connect HOST:PORT | --announce [--tracker URL])
 Without --torrent a leecher first fetches the description over ut_metadata.
 A seeder checks its data before serving. A leecher verifies each piece, writes the files, and exits 0 when all are right."""
-import argparse, hashlib, os, queue, random, socket, struct, sys, threading, time
+import argparse, collections, hashlib, os, random, socket, struct, sys, threading, time
 from urllib.request import urlopen
 from urllib.parse import quote_from_bytes, urlsplit
 from common import Meta, bdecode, bdecode_prefix, bencode, die_after, load_torrent
@@ -114,16 +114,21 @@ def seed_connection(s, addr, meta, disk):
         bits = bytearray((n + 7) // 8)
         for i in range(n): bits[i // 8] |= 0x80 >> (i % 8)
         send(s, 5, bytes(bits))
-        their_meta, unchoked, work = 0, False, queue.Queue()
-        cancelled = set()
+        their_meta, unchoked, work, ready = 0, False, collections.deque(), threading.Condition()
+
+        def hand(item):
+            with ready:
+                work.append(item)
+                ready.notify()
 
         def uploader():
             try:
-                while (item := work.get()) is not None:
+                while True:
+                    with ready:
+                        ready.wait_for(lambda: work)
+                        item = work.popleft()
+                    if item is None: return
                     p, begin, size = item
-                    if item in cancelled:
-                        cancelled.discard(item)
-                        continue
                     data = disk.read(p * meta.piece_len + begin, size)
                     with stat_lock:
                         if stats["corrupted"] < o.corrupt:
@@ -146,11 +151,14 @@ def seed_connection(s, addr, meta, disk):
                     if size > 1 << 17 or p >= n or begin + size > meta.size(p):
                         say("BAD REQUEST", p, begin, size)
                         break
-                    if not o.stall: work.put((p, begin, size))
-                elif mid == 8: cancelled.add(struct.unpack(">III", body))
+                    if not o.stall: hand((p, begin, size))
+                elif mid == 8:
+                    # Too late if it is on its way. Asking for the same again later has to work.
+                    with ready:
+                        if (item := struct.unpack(">III", body)) in work: work.remove(item)
                 elif mid == 20 and body[0] == 0: their_meta = bdecode(body[1:]).get(b"m", {}).get(b"ut_metadata", 0)
                 elif mid == 20 and body[0] == 3 and their_meta: serve_metadata(s, meta, their_meta, body[1:])
-        finally: work.put(None)
+        finally: hand(None)
     except (Closed, OSError, ValueError) as e: say("closed", addr[1], type(e).__name__, "uploaded", stats["up"])
     finally: s.close()
 
