@@ -1,0 +1,69 @@
+# bloodrent
+
+A BitTorrent client with a native window, written in [Blood](https://blood-lang.org) without other
+dependencies than Blood's own packages.
+
+## Run it
+
+```sh
+packaging/make-app.sh          # builds build/bloodrent.app
+open build/bloodrent.app
+```
+
+Or without the app bundle:
+
+```sh
+blood build -o bloodrent
+./bloodrent                                  # the window
+./bloodrent file.torrent 'magnet:?xt=…'      # the window, with these added
+./bloodrent --no-window file.torrent         # progress as text, ends when complete
+./bloodrent --help                           # all options
+```
+
+Downloads go to `~/Downloads` unless you choose another folder at the bottom of the window. The list of
+torrents and what is already downloaded are kept in `~/Library/Application Support/bloodrent`.
+
+In the window: ⌘O adds torrent files, ↑ and ↓ select, Space pauses or resumes, Delete removes, and
+Escape closes the details.
+
+## What it does
+
+- Torrent files and magnet links, one or many files, several torrents at once
+- HTTP, HTTPS and UDP trackers, the DHT, and peers found through other peers
+- Downloads the rarest pieces first and checks each piece before writing it to disk
+- Goes on where it stopped, and shares what it has
+- Drops peers that send bad data and moves on from peers that stop sending
+
+## What it does not do
+
+- Encrypted connections (MSE), uTP, or BitTorrent v2 torrents
+- Opening a port on your router (UPnP, NAT-PMP). Without one, others can't start a connection to you, so
+  you share less. Forward the port shown at the bottom right if you can.
+- Accept connections over IPv6
+- WebTorrent (`wss://`) trackers, or HTTPS trackers that lack TLS 1.3
+- Speed limits, choosing single files of a torrent, or a stop at a share ratio. A finished torrent is
+  shared until you pause it or quit.
+- Opening `.torrent` files or magnet links from Finder or a browser; use the window
+
+Your IP address is visible to trackers, the DHT and every peer, as with any BitTorrent client.
+
+## How it is built
+
+| Folder | Contents |
+| --- | --- |
+| `proto/` | The formats: bencode, torrent files, magnet links, peer messages |
+| `swarm/` | The parts of an engine: choosing pieces, files on disk, trackers, the DHT, saved state |
+| `engine/` | The engine, which joins those parts. One thread, no waiting on anything but the poller |
+| `ui/` | The window |
+| `session.blood` | Runs the engine and its helper threads beside the window |
+| `main.blood` | Options and start-up |
+
+The window and the engine share only the types in `swarm/view.blood`: the window sends commands, the
+engine publishes snapshots.
+
+```sh
+blood check
+blood test
+```
+
+The engine's tests run whole swarms on a simulated network, clock and disk.
