@@ -23,7 +23,7 @@ pub shareable service Names default Names.Live {
 
 pub layer Names.Live: Names needs { std.os.Libc } {
     fn peer_ip(fd: std.os.Fd) -> Option<std.sys.Ipv4Addr> {
-        try { .Some(std.sys.Ipv4Addr.from_bits(std.os.peer_addr(fd)?)) } catch { _ => .None }
+        try { .Some(std.sys.Ipv4Addr.from_bits(std.os.peer_addr(fd)?)) } catch { std.os.Errno { .. } => .None }
     }
 }
 
@@ -77,16 +77,33 @@ pub fn Engine.open(state_dir: str, move poller: std.sys.Poller, seed: u64, ports
     e
 }
 
+/// Listens on `port`, or on any free port for 0. Returns whether that worked.
 fn Engine.listen_on(mut e: Engine, port: u16) -> bool needs { std.sys.Net, std.sys.Poll } {
-    try {
-        let l = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port), std.sys.ListenOptions { reuse_addr: true })?
-        let _ = try std.sys.Net.set_nonblocking(l, true)
-        e.port = std.sys.Net.local_port(l) catch { _ => port }
-        let fd = std.os.into_raw(move l)
-        e.listener = .Some(fd)
-        std.sys.Poll.register(mut e.poller, fd, std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
-        true
-    } catch { _ => false }
+    let l = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port), std.sys.ListenOptions { reuse_addr: true }) catch {
+        std.sys.IoError { .. } => return false
+    }
+    let actual = std.sys.Net.local_port(l) catch { std.sys.IoError { .. } => port }
+    let .Some(fd) = e.watch_socket(move l, LISTENER) else { return false }
+    e.listener = .Some(fd)
+    e.port = actual
+    true
+}
+
+/// Watches `s` for data under `token`. Closes it when that fails, or when it would block the engine.
+fn Engine.watch_socket(mut e: Engine, move s: std.os.Fd, token: u64) -> Option<i32> needs { std.sys.Net, std.sys.Poll } {
+    let prepared = try std.sys.Net.set_nonblocking(s, true)
+    let raw = std.os.into_raw(move s)
+    let watched = if prepared is .Ok(_) {
+        try std.sys.Poll.register(mut e.poller, raw, std.sys.Token { raw: token }, std.sys.Interest.of(.Readable))
+    } else { prepared }
+    if watched is .Ok(_) { return .Some(raw) }
+    std.sys.Net.close_quiet(std.os.from_raw(raw))
+    .None
+}
+
+/// Stops watching `fd`, before closing it. Closing alone does the same, so a failure changes nothing.
+fn Engine.unwatch(mut e: Engine, fd: i32) needs { std.sys.Poll } {
+    let _ = try std.sys.Poll.deregister(mut e.poller, fd)
 }
 
 pub fn Engine.find(e: Engine, id: u64) -> Option<u64> { e.torrents.find_index({ t => t.id == id }) }
@@ -160,7 +177,7 @@ fn Engine.adopt(mut e: Engine, fd: i32, addr: Option<std.sys.SocketAddr>, torren
     // A connecting socket is ready to write once it is connected.
     let interest: std.sys.InterestFlag = if phase == .Connecting { .Writable } else { .Readable }
     std.sys.Poll.register(mut e.poller, fd, std.sys.Token { raw: serial }, std.sys.Interest.of(interest)) catch {
-        _ => {
+        std.sys.IoError { .. } => {
             std.sys.Net.close_quiet(std.os.from_raw(fd))
             return
         }
@@ -190,7 +207,7 @@ fn Engine.dial(mut e: Engine, t: u64, addr: std.sys.SocketAddr) needs { std.sys.
 fn Engine.close(mut e: Engine, p: u64) needs { std.sys.Net, std.sys.Poll } {
     if e.peers[p].dead { return }
     e.peers[p].dead = true
-    let _ = try std.sys.Poll.deregister(mut e.poller, e.peers[p].fd)
+    e.unwatch(e.peers[p].fd)
     std.sys.Net.close_quiet(std.os.from_raw(e.peers[p].fd))
     let .Some(t) = e.find(e.peers[p].torrent) else { return }
     e.release(p)
@@ -234,6 +251,7 @@ fn Engine.on_ready(mut e: Engine, p: u64, ev: std.sys.PollEvent) needs { std.sys
 fn Engine.watch(mut e: Engine, p: u64, writing: bool) needs { std.sys.Poll } {
     let read = std.sys.Interest.of(.Readable)
     let interest = if writing { read.with(.Writable) } else { read }
+    // Should this fail, the connection goes quiet, and is closed like any other quiet one.
     let _ = try std.sys.Poll.modify(mut e.poller, e.peers[p].fd, std.sys.Token { raw: e.peers[p].serial }, interest)
     e.peers[p].awaiting_write = writing
 }

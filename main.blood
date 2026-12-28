@@ -126,7 +126,7 @@ fn run(options: Options, home: str) -> u8 needs { bloodrent.engine.Names, http.C
 
 /// Torrents outlive the folder the program was started in.
 fn absolute(what: str) -> str needs { std.sys.Fs } {
-    if what.starts_with("magnet:") { what.clone() } else { std.sys.Fs.resolve(what) catch { _ => what.clone() } }
+    if what.starts_with("magnet:") { what.clone() } else { std.sys.Fs.resolve(what) catch { std.sys.IoError { .. } => what.clone() } }
 }
 
 /// Runs the window until the user closes it.
@@ -176,4 +176,7 @@ fn show_progress(session: bloodrent.session.Session, seed: bool) needs { std.sys
     }
 }
 
-fn say(line: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$line\n") }
+fn say(line: str) needs { std.sys.Stdio } {
+    // Nobody is reading any more, which is no reason to stop.
+    let _ = try std.sys.Stdio.write_out("$line\n")
+}

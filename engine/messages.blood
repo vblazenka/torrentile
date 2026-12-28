@@ -5,13 +5,17 @@ namespace bloodrent.engine
 fn Engine.consume(mut e: Engine, p: u64, mut rx: std.bytes.Bytes) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let at: u64 = 0
     if e.peers[p].phase == .Handshaking {
-        let hello = bloodrent.wire.parse_handshake(rx) catch { _ => return false }
+        let hello = bloodrent.wire.parse_handshake(rx) catch {
+            bloodrent.wire.Error.NotBitTorrent | bloodrent.wire.Error.TooLong | bloodrent.wire.Error.Malformed => return false
+        }
         let .Some(h) = hello else { return true }
         if !e.greet(p, h) { return false }
         at = bloodrent.wire.HANDSHAKE_LEN
     }
     while !e.peers[p].dead {
-        let next = bloodrent.wire.parse(rx, at) catch { _ => return false }
+        let next = bloodrent.wire.parse(rx, at) catch {
+            bloodrent.wire.Error.NotBitTorrent | bloodrent.wire.Error.TooLong | bloodrent.wire.Error.Malformed => return false
+        }
         let .Some((message, to)) = next else { break }
         if !e.on_message(p, rx, message) { return false }
         at = to
@@ -249,7 +253,7 @@ fn Engine.request_blocks(mut e: Engine, p: u64) {
 }
 
 fn Engine.on_extension_handshake(mut e: Engine, p: u64, t: u64, payload: [u8]) {
-    let v = bloodrent.bencode.decode(payload) catch { _ => return }
+    let v = bloodrent.bencode.decode(payload) ?? return
     if v.get_text("v") is .Some(name) && !name.is_empty() { e.peers[p].client = bloodrent.text.printable(name, 40) }
     if v.get("m") is .Some(ids) && ids.get_u64("ut_metadata") is .Some(id) && id < 256 { e.peers[p].metadata_id = id.to_u8() }
     e.peers[p].metadata_size = v.get_u64("metadata_size") ?? 0
@@ -287,7 +291,7 @@ fn Engine.send_metadata_message(mut e: Engine, p: u64, kind: i64, part: u64, dat
 }
 
 fn Engine.on_metadata(mut e: Engine, p: u64, t: u64, payload: [u8]) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
-    let v = bloodrent.bencode.decode_prefix(payload) catch { _ => return }
+    let v = bloodrent.bencode.decode_prefix(payload) ?? return
     let part = v.get_u64("piece") ?? return
     let kind = v.get_u64("msg_type") ?? return
     if kind == 0 {
@@ -339,7 +343,7 @@ fn Engine.learn(mut e: Engine, t: u64, raw: [u8]) needs { std.sys.Fs, std.sys.Ne
 /// Peers tell us about other peers (BEP 11).
 fn Engine.on_peer_exchange(mut e: Engine, t: u64, payload: [u8]) {
     if e.torrents[t].info.private_only { return }
-    let v = bloodrent.bencode.decode(payload) catch { _ => return }
+    let v = bloodrent.bencode.decode(payload) ?? return
     let found: Vec<std.sys.SocketAddr> = []
     if v.get_bytes("added") is .Some(b) { bloodrent.wire.read_compact(b, false, mut found) }
     if v.get_bytes("added6") is .Some(b) { bloodrent.wire.read_compact(b, true, mut found) }

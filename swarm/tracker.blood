@@ -184,6 +184,7 @@ priv fn exchange_udp(fd: std.os.Fd, a: Announce, v6: bool) -> Reply needs { std.
 priv fn ask_udp(fd: std.os.Fd, request: std.bytes.Bytes, action: u32, tx: u32) -> Vec<u8> needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { Error } {
     let poller = std.sys.Poll.open() catch { _ => fail failed("Could not wait for the tracker") }
     let answer = try ask_with(mut poller, fd, request, action, tx)
+    // The answer, or its absence, is what counts now.
     let _ = try std.sys.Poll.close(mut poller)
     answer?
 }
@@ -196,7 +197,7 @@ priv fn ask_with(mut poller: std.sys.Poller, fd: std.os.Fd, request: std.bytes.B
         std.sys.Net.send(fd, request) catch { _ => fail failed("Could not reach the tracker") }
         let deadline = std.sys.Clock.now() + wait_ms * 1_000_000
         while std.sys.Clock.now() < deadline {
-            let n = std.sys.Poll.wait(mut poller, mut events, .Some(deadline - std.sys.Clock.now())) catch { _ => 0 }
+            let n = std.sys.Poll.wait(mut poller, mut events, .Some(deadline - std.sys.Clock.now())) catch { _ => fail failed("Could not wait for the tracker") }
             if n == 0 { continue }
             rx.clear()
             // A refused port arrives here as an error, from an ICMP message.

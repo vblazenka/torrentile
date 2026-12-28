@@ -142,10 +142,11 @@ pub fn Engine.shut_down(mut e: Engine) needs { std.sys.Fs, std.sys.Net, std.sys.
     e.peers.clear()
     e.leave_dht()
     if e.listener is .Some(fd) {
-        let _ = try std.sys.Poll.deregister(mut e.poller, fd)
+        e.unwatch(fd)
         std.sys.Net.close_quiet(std.os.from_raw(fd))
         e.listener = .None
     }
+    // Everything is saved, and the program ends next.
     let _ = try std.sys.Poll.close(mut e.poller)
 }
 

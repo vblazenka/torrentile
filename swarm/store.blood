@@ -134,7 +134,7 @@ pub fn Store.delete(mut s: Store, info: bloodrent.meta.Info) needs { std.sys.Fs 
     folders.sort_by({ a, b => b.len().cmp(a.len()) })
     for folder in folders {
         let path = std.path.join(s.dir, folder)
-        let empty = try { std.sys.Fs.list(path)?.is_empty() } catch { _ => false }
+        let empty = try { std.sys.Fs.list(path)?.is_empty() } catch { std.sys.IoError { .. } => false }
         if empty { std.sys.Fs.remove(path)? }
     }
 }

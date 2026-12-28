@@ -65,7 +65,7 @@ pub fn Session.stop_jobs(s: Session) { s.jobs.close() }
 
 /// The engine's thread; run it once. Returns after `Command.Quit`, when everything is saved.
 pub fn Session.run_engine(s: Session, state_dir: str, seed: u64, dht: bool) needs { bloodrent.engine.Names, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
-    let poller = s.poller.recv() catch { _ => return }
+    let poller = s.poller.recv() catch { std.sync.ChannelClosed { .. } => return }
     let e = bloodrent.engine.Engine.open(state_dir, move poller, seed, PORTS)
     if dht { e.join_dht(bloodrent.resume.load_nodes(state_dir)) }
     for r in bloodrent.resume.load_all(state_dir) { e.restore(r.clone()) }
@@ -115,7 +115,7 @@ fn Session.publish(s: Session, move snap: bloodrent.view.Snapshot) {
 /// A thread that does the engine's slow jobs. Run several, since each can take half a minute.
 pub fn Session.run_jobs(s: Session) needs { http.Client, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } {
     while true {
-        let job = s.jobs.recv() catch { _ => return }
+        let job = s.jobs.recv() catch { std.sync.ChannelClosed { .. } => return }
         let reply = do_job(job)
         std.sync.Shared.with_mutex(s.board, { mut b =>
             b[0].replies.push(move reply)
@@ -132,6 +132,7 @@ fn do_job(job: bloodrent.engine.Job) -> Reply needs { http.Client, std.sys.Clock
             let error = if result is .Err(e) { e.message.clone() } else { "" }
             .Announced { torrent, url: announce.url.clone(), reply: (move result).ok(), error }
         }
-        .Resolve { host, port } => .Resolved(try { std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(host)?, port)? } catch { _ => [] })
+        // Without an address the engine asks again in a minute.
+        .Resolve { host, port } => .Resolved(std.sys.SocketAddr.from_dns(std.sys.Dns.resolve(host) ?? [], port) ?? [])
     }
 }
