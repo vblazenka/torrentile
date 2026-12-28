@@ -96,7 +96,8 @@ pub fn Session.run_engine(s: Session, state_dir: str, seed: u64, network: Networ
                 .Resolved(addrs) => e.resolved(addrs)
             }
         }
-        if !quit { e.step(PUBLISH_EVERY) }
+        // Whoever pressed something should see at once what came of it.
+        if !quit { e.step(if commands.is_empty() { PUBLISH_EVERY } else { 0 }) }
         s.queue(std.mem.take(mut e.jobs))
         if e.now >= next_publish {
             next_publish = e.now + PUBLISH_EVERY
