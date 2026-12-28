@@ -52,6 +52,7 @@ Escape closes the details.
   `--allow-private-trackers`
 - Speed limits, choosing single files of a torrent, or a stop at a share ratio. A finished torrent is
   shared until you pause it or quit.
+- Open a link that you click within about 3 seconds of quitting, while it says goodbye to the trackers
 
 Your IP address is visible to trackers, the DHT and every peer, as with any BitTorrent client.
 

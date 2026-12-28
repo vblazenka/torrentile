@@ -4,8 +4,12 @@
 // window's loop runs there too, and empties the queue below, so nothing here needs a lock.
 #import <AppKit/AppKit.h>
 
-// Anyone can send events, and a web page can send many links.
-#define MAX_WAITING 64
+// Anyone can send events, and a web page can send many links. Files only come from programs on this Mac:
+// somebody who moves here from another client may open hundreds.
+#define MAX_LINKS 64
+#define MAX_FILES 10000
+// Longer links and paths are refused. Magnet links with dozens of trackers stay far below this.
+#define MAX_LENGTH 16384
 
 enum { NOTHING = 0, FILE_PATH = 1, LINK = 2, REFUSED = 3 };
 
@@ -14,7 +18,7 @@ static NSMutableArray<NSNumber *> *g_kinds;
 static bool g_refused;
 
 static void keep(uint32_t kind, NSString *text) {
-    if (text.length == 0 || g_waiting.count >= MAX_WAITING) {
+    if (text.length == 0 || text.length > MAX_LENGTH || g_waiting.count >= (kind == LINK ? MAX_LINKS : MAX_FILES)) {
         g_refused = true;
         return;
     }

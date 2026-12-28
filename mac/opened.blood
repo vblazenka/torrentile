@@ -1,7 +1,7 @@
 /// What Finder and browsers ask us to open. The other half is `opened.m`.
 namespace bloodrent.opened
 
-/// Longer links and paths are refused. Magnet links with dozens of trackers stay far below this.
+/// `MAX_LENGTH` in `opened.m`.
 const MAX_BYTES: u64 = 16384
 
 pub enum Item {

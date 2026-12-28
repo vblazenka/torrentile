@@ -140,12 +140,12 @@ pub linear enum Claim {
     Unknown
 }
 
-/// Claims `state_dir` until `release` or the end of the program. Waits a moment for one that is just
-/// quitting.
+/// Claims `state_dir` until `release` or the end of the program. Waits a while for one that is just
+/// quitting: it saves every torrent first.
 pub fn claim(state_dir: str) -> Claim needs { std.sys.Clock, std.sys.Fs } {
     let got = try {
         std.sys.Fs.make_dir_all(state_dir)?
-        std.sys.Fs.lock_path_within(std.path.join(state_dir, "list"), std.time.millis(1500))?
+        std.sys.Fs.lock_path_within(std.path.join(state_dir, "list"), std.time.seconds(5))?
     }
     match move got {
         .Ok(lock) => .Mine(move lock)
