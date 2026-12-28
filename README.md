@@ -31,11 +31,16 @@ Info window.
 In the window: ⌘O adds torrent files, ↑ and ↓ select, Space pauses or resumes, Delete removes, and
 Escape closes the details.
 
+Video and audio files have a Play button in the Files tab, which works while the download is still going on:
+what the player reads next is downloaded first, also when you jump ahead. It opens VLC or IINA if you have
+one of them, and otherwise your browser. Browsers play MP4, WebM, MP3 and a few more, but not MKV or AVI.
+
 ## What it does
 
 - Torrent files and magnet links, one or many files, several torrents at once
 - HTTP, HTTPS and UDP trackers, the DHT, and peers found through other peers
 - Downloads the rarest pieces first and checks each piece before writing it to disk
+- Plays video and audio while they download
 - Goes on where it stopped, and shares what it has
 - Opens `.torrent` files from Finder and magnet links from a browser. It asks before it adds a link, because
   any web page can send one.
@@ -58,16 +63,22 @@ A piece can hold the end of one file and the start of the next. When you leave o
 share of such pieces goes to a `.parts` file beside the list of torrents, so that no unwanted file appears
 in your folder. A file that you leave out after some of it has arrived stays as it is.
 
+- Show a film in its own window, convert it for a player that can't read it, or add subtitles from a
+  separate file
+
 Your IP address is visible to trackers, the DHT and every peer, as with any BitTorrent client.
+
+Players get the file from a small web server inside bloodrent. Only programs on this computer can reach it,
+and only with an address that holds a secret, which changes with every start.
 
 ## How it is built
 
 | Folder | Contents |
 | --- | --- |
-| `proto/` | The formats: bencode, torrent files, magnet links, peer messages |
+| `proto/` | The formats: bencode, torrent files, magnet links, peer messages, addresses for players |
 | `text/` | Sizes, speeds and untrusted names as text, for every other folder |
 | `swarm/` | The parts of an engine: choosing pieces, files on disk, trackers, the DHT, saved state |
-| `engine/` | The engine, which joins those parts. One thread, no waiting on anything but the poller |
+| `engine/` | The engine, which joins those parts and serves players. One thread, no waiting on anything but the poller |
 | `ui/` | The window |
 | `mac/` | Receives the files and links that Finder and browsers send, in Objective-C |
 | `session.blood` | Runs the engine and its helper threads beside the window |

@@ -249,6 +249,33 @@ test "a failing desktop is explained" {
     }
 }
 
+test "Play is there for files that can be played, and wakes a paused torrent" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        s.tab = .Files
+        let files = page().child("details").child("files").child("rows")
+        for (id, expected) in [(1u64, "select 1;"), (3u64, "select 3;resume 3;")] {
+            s.snap.detail = .Some(bloodrent.view.Detail {
+                id, hash: "ab", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4
+                files: [bloodrent.view.File { index: 0, path: "a.txt", size: 10, done: 1 }, bloodrent.view.File { index: 1, path: "b.mp4", size: 10, done: 1, address: "http://x/b.mp4" }]
+            })
+            let r = Rig.open(s)
+            r.press(mut s, row_of(id))
+            assert r.scene.rect_of(files.index(0).child("play")) is .Some(_)
+            r.press(mut s, files.index(0).child("play"))
+            assert s.to_play.is_empty()
+            r.press(mut s, files.index(1).child("play"))
+            assert s.to_play == ["http://x/b.mp4"] && sent(mut s) == expected
+            s.to_play.clear()
+        }
+        // One that failed says why instead.
+        s.snap.torrents[3].error = "The disk is full"
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Play { id: 4, address: "http://x/b.mp4" }, mut cmds)
+        assert s.to_play.is_empty() && s.notices[0].text.contains("The disk is full")
+    }
+}
+
 test "a torrent that disappears takes its selection, dialog and history along" {
     let s = sample()
     s.selected = .Some(1)
@@ -300,7 +327,7 @@ test "every scene lays out cleanly at the smallest size" {
         s.snap.torrents[0].name = long.clone()
         s.snap.detail = .Some(bloodrent.view.Detail {
             id: 1, hash: "ab", dir: long.clone(), piece_len: 1, pieces: 10, pieces_done: 4, map: [0, 255, 255, 9]
-            files: [bloodrent.view.File { index: 0, path: long.clone(), size: 10, done: 1 }]
+            files: [bloodrent.view.File { index: 0, path: long.clone(), size: 10, done: 1, address: "http://x/a.mp4" }]
             peers: [bloodrent.view.Peer { address: "1.2.3.4:5", client: long.clone(), permille: 10, down: 1, up: 1 }]
             trackers: [bloodrent.view.Tracker { url: long.clone(), status: long.clone() }]
         })
@@ -330,7 +357,7 @@ test "a script presses the buttons at its times, and nonsense in one is found by
         for _ in 0..4 { s.run_script(mut cmds) }
         assert sent(mut s) == "remove 1 true;select none;add magnet:?x to /dl;"
     }
-    for bad in ["1 select 1\nx toggle", "\n2 tab Nowhere", "#\n1 fly", "0 quit\n3 select 0", "0 quit\n4"] {
+    for bad in ["1 select 1\nx toggle", "0 quit\n1 play 0", "\n2 tab Nowhere", "#\n1 fly", "0 quit\n3 select 0", "0 quit\n4"] {
         assert (try Script.parse(bad)) is .Err(BadScript { line: 2 })
     }
 }

@@ -147,7 +147,7 @@ fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 need
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..WORKERS { workers.push_linear(fork { session.run_jobs(options.private_trackers) }) }
         for what in options.add { session.send(.Add { what: absolute(what), dir: dir.clone() }) }
-        if options.window { show_window(session, options.state, dir, move script) } else { show_progress(session, options.seed) }
+        if options.window { show_window(session, options.state, dir, home, move script) } else { show_progress(session, options.seed) }
         session.send(.Quit)
         std.tasks.Task.join_ok(move engine)
         // Everything is saved. The next start needn't wait for the trackers.
@@ -169,7 +169,7 @@ fn absolute(what: str) -> str needs { std.sys.Fs } {
 }
 
 /// Runs the window until the user closes it.
-fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, move script: bloodrent.ui.Script) needs { bloodrent.opened.Sys, std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
+fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, home: str, move script: bloodrent.ui.Script) needs { bloodrent.opened.Sys, std.sys.Clock, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.desktop.Host } {
     bloodrent.opened.listen()
     let runner = ui.app.Runner.open<ui.app.Main, bloodrent.ui.Msg>()
     defer runner.close()
@@ -199,6 +199,7 @@ fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, mov
             bloodrent.resume.save_folder(state_dir, s.download_dir) catch { e => s.notify("The folder will be forgotten when you quit: ${e.kind.message()}") }
         }
         for c in std.mem.take(mut s.outbox) { session.send(c.clone()) }
+        s.play_wanted(home)
     }) {}
 }
 

@@ -1,0 +1,48 @@
+/// Opens a video or audio file in another program. The program gets an address on our own web server
+/// (`engine/player.blood`), so the file may still be downloading.
+namespace bloodrent.ui
+
+/// Players that can open an address, the preferred one first.
+const PLAYERS: [str; 2] = ["VLC", "IINA"]
+
+/// Opens what the user wants to play. The caller of `on` calls this after passing on `outbox`, since a
+/// paused torrent has to go on first.
+pub fn State.play_wanted(mut s: State, home: str) needs { std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    for address in std.mem.take(mut s.to_play) { s.open_player(address, home) }
+}
+
+priv fn State.open_player(mut s: State, address: str, home: str) needs { std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    for app in installed_players(home) {
+        // No shell is involved: the address is one argument, whatever is in it.
+        let cmd = std.sys.command("/usr/bin/open")
+        for a in ["-a", app.clone(), address.clone()] { std.sys.arg(mut cmd, a) }
+        std.sys.timeout(mut cmd, 10_000_000_000)
+        let opened = try std.sys.Process.run_status(cmd)
+        if opened is .Ok(o) && o.status is .Code { code: 0 } { return }
+    }
+    if !plays_in_browser(address) {
+        s.notify("Your browser can't play this kind of file. Install VLC or IINA, then try again")
+        return
+    }
+    try { ui.desktop.open_url(address)? } catch { e => s.notify("The browser could not be opened: ${reason(e)}") }
+}
+
+/// Whether browsers play this type themselves. They save the others to disk, all of it.
+fn plays_in_browser(path: str) -> bool {
+    let kind = bloodrent.media.type_of(path) ?? return false
+    for k in ["video/mp4", "video/webm", "audio/mpeg", "audio/mp4", "audio/aac", "audio/flac", "audio/wav", "audio/ogg"] {
+        if k == kind { return true }
+    }
+    false
+}
+
+fn installed_players(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for name in PLAYERS {
+        for folder in ["/Applications", std.path.join(home, "Applications")] {
+            let app = std.path.join(folder, "$name.app")
+            if std.sys.Fs.exists(app) ?? false { out.push(move app) }
+        }
+    }
+    out
+}
