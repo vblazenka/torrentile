@@ -1,0 +1,14 @@
+#!/bin/bash
+# Conventional Commits with the limits of @commitlint/config-conventional, and no Claude attribution.
+set -eu
+message=$(grep -v '^#' "$1" || true)
+subject=$(printf '%s\n' "$message" | sed -n 1p)
+no() { printf 'commit-msg: %s\n  %s\n' "$1" "$subject" >&2; exit 1; }
+case $subject in "Merge "*|"Revert "*|"fixup! "*|"squash! "*) exit 0;; esac
+printf '%s' "$subject" | grep -qE '^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9-]+\))?!?: [^ A-Z].*[^.]$' \
+  || no 'write "type(scope): subject", with a known type, a lower-case start and no full stop'
+[ ${#subject} -le 100 ] || no "the subject is over 100 characters"
+[ -z "$(printf '%s\n' "$message" | sed -n 2p)" ] || no "leave the second line empty"
+printf '%s\n' "$message" | sed 1d | grep -qE '^.{101,}' && no "a body line is over 100 characters"
+printf '%s\n' "$message" | grep -qiE '^co-authored-by: *claude|generated with \[?claude' && no "leave out the Claude attribution"
+exit 0

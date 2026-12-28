@@ -1,0 +1,16 @@
+#!/bin/bash
+# Checks what is being committed, not the working tree: a commit that leaves out a file must not pass.
+# Turn on once per clone: git config core.hooksPath .githooks
+set -eu
+command -v blood >/dev/null || PATH="$HOME/.blood/bin:$PATH"
+tree=$(mktemp -d); trap 'rm -rf "$tree"' EXIT
+git checkout-index --all --prefix="$tree/"
+unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE
+cd "$tree"
+[ -f package.blood ] || exit 0
+for step in "check" "lint" "test"; do
+  if ! out=$(blood $step 2>&1); then
+    printf '%s\n\npre-commit: `blood %s` failed on the staged files.\n' "$out" "$step" >&2
+    exit 1
+  fi
+done
