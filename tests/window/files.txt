@@ -1,0 +1,9 @@
+# What run.sh does with an album: only its second file, and later the rest.
+1 select 1
+1 tab Files
+1 toggle
+2 file all
+2 file 2
+5 toggle
+10 file all
+16 quit
