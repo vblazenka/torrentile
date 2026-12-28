@@ -1,5 +1,5 @@
 """Reads a film from bloodrent's web server like a player, while a slow peer is still sending it.
-Usage: player.py --log CLIENT_LOG --name FILE --data REFERENCE [--limit SECONDS]
+Usage: player.py --log CLIENT_LOG --name FILE --data REFERENCE [--limit SECONDS] [--patience SECONDS]
 CLIENT_LOG is the output of `bloodrent --no-window --play`, which names the address."""
 import argparse, http.client, re, sys, time
 from urllib.parse import urlsplit
@@ -9,6 +9,7 @@ a.add_argument("--log", required=True)
 a.add_argument("--name", required=True)
 a.add_argument("--data", required=True)
 a.add_argument("--limit", type=float, default=40)
+a.add_argument("--patience", type=float, default=4, help="how long a megabyte may take that is not here yet")
 o = a.parse_args()
 want = open(o.data, "rb").read()
 end = time.time() + o.limit
@@ -34,7 +35,9 @@ def read(what, start, stop):
     data = r.read()
     if (r.status, r.headers["Content-Range"]) != (206, f"bytes {start}-{stop - 1}/{len(want)}"): sys.exit(f"{what}: {r.status} {r.headers}")
     if data != want[start:stop]: sys.exit(f"{what}: wrong bytes")
-    print(f"{what}: {len(data)} right bytes after {time.time() - began:.1f} s, download complete: {complete()}", flush=True)
+    took = time.time() - began
+    print(f"{what}: {len(data)} right bytes after {took:.1f} s, download complete: {complete()}", flush=True)
+    if took > o.patience: sys.exit("nobody would wait that long")
     return data
 
 

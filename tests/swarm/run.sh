@@ -26,7 +26,9 @@ start seed-stall  python3 $rig/peer.py --torrent $w/album.torrent  --data $w/pay
 start seed-case   python3 $rig/peer.py --torrent $w/case.torrent   --data $w/payload/case.raw --raw --port 17014 --announce --lifetime 90
 start seed-accent python3 $rig/peer.py --torrent $w/accent.torrent --data $w/payload/accent.raw --raw --port 17015 --announce --lifetime 90
 start seed-film   python3 $rig/peer.py --torrent $w/film.torrent   --data $w/payload --port 17016 --announce --rate 3000000 --lifetime 90
-for _ in $(seq 50); do [ "$(cat $o/seed-*.log | grep -c '^seeding')" = 7 ] && break; sleep 0.1; done
+start seed-film-slow  python3 $rig/peer.py --torrent $w/film.torrent --data $w/payload --port 17017 --announce --rate 20000 --lifetime 90
+start seed-film-stall python3 $rig/peer.py --torrent $w/film.torrent --data $w/payload --port 17018 --announce --stall --lifetime 90
+for _ in $(seq 50); do [ "$(cat $o/seed-*.log | grep -c '^seeding')" = 9 ] && break; sleep 0.1; done
 
 failed=0
 verdict() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1 (see $o)"; failed=1; fi; }
@@ -61,7 +63,7 @@ verdict "names that differ in upper and lower case" $?
 wait $accent 2>/dev/null; grep -q "would have the same name" $o/accent.log && ! grep -q "accent is complete" $o/accent.log
 verdict "names that only the disk takes for one" $?
 wait $player
-verdict "a player reads and jumps while a slow download goes on" $?
+verdict "a player reads and jumps during a download, whatever bad peers there are" $?
 wait $refused 2>/dev/null
 grep -q FetchingInfo $o/refused.log && [ ! -e $o/refused/album ] && ! grep -q "port=$(port_of refused) " $o/tracker.log
 verdict "private trackers and peers are refused by default" $?
