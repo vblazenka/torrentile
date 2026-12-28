@@ -16,7 +16,7 @@ priv fn sample(info: str, added: u64) -> Record {
         }
         dir: "/Users/x/Downloads", paused: true, uploaded: 5, downloaded: 6, added, have: b"\x80\x01"
         stamps: [bloodrent.store.Stamp { len: 7, modified: 1_700_000_000_000_000_000 }, bloodrent.store.Stamp { len: 0, modified: -1 }]
-        places: [.Chosen, .Kept, .Aside]
+        places: [.Chosen, .Kept, .Aside, .Due]
     }
 }
 
@@ -30,7 +30,7 @@ test "a record survives the round trip" {
     assert r.paused && r.uploaded == 5 && r.downloaded == 6 && r.added == 3
     assert r.have.len() == 2 && r.have[0] == 0x80 && r.have[1] == 1
     assert r.stamps.len() == 2 && r.stamps[0].len == 7 && r.stamps[1].modified == -1
-    assert r.places == [bloodrent.store.Place.Chosen, .Kept, .Aside]
+    assert r.places == [bloodrent.store.Place.Chosen, .Kept, .Aside, .Due]
 }
 
 test "a magnet without its description is remembered too" {

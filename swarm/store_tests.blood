@@ -86,7 +86,7 @@ test "a file left out never appears, and gets its data when it is chosen after a
         let have = bloodrent.pieces.Bitfield.new(4)
         s.skip(info, 0)
         s.skip(info, 2)
-        s.settle_all(info, have)
+        for i in 0..3 { s.settle(info, i, have) }
         let wanted = s.wanted(info)
         assert !wanted.has(0) && wanted.has(1) && wanted.has(2) && !wanted.has(3)
         s.write(info, 8, b"aabbbbbbbbbbcccc")?
@@ -101,13 +101,15 @@ test "a file left out never appears, and gets its data when it is chosen after a
         assert s.is_aside(info, 0, 8) && !s.is_aside(info, 8, 8) && s.is_aside(info, 24, 6)
         assert s.stamps(info).len() == 4
         s.choose(info, 0, have)?
-        s.tidy()?
         assert std.sys.Fs.read("/dl/t/a")? == b"\0\0\0\0\0\0\0\0aa".to_vec()
-        assert std.sys.Fs.exists("/state/x.parts")?
-        s.choose(info, 2, have)?
-        s.tidy()?
-        assert std.sys.Fs.read_text("/dl/t/c")? == "cccc"
-        assert !std.sys.Fs.exists("/state/x.parts")? && s.places.is_empty()
+        // While the disk is checked, the data stays where it is.
+        s.choose_later(2)
+        assert s.places == [Place.Chosen, .Chosen, .Due] && s.uses_side() && !std.sys.Fs.exists("/dl/t/c")?
+        back.clear()
+        s.read(info, 16, 8, mut back)?
+        assert std.text.from_utf8_lossy(back) == "bbbbcccc"
+        s.move_due(info, have)?
+        assert std.sys.Fs.read_text("/dl/t/c")? == "cccc" && s.places.is_empty() && !s.uses_side()
         s.close()
     }
 }
@@ -122,14 +124,18 @@ test "leaving out a file keeps the data it has, but never touches a file that is
         std.sys.write_text("/dl/t/c", "mine")?
         s.skip(info, 0)
         s.skip(info, 2)
-        s.settle_all(info, have)
+        for i in 0..3 { s.settle(info, i, have) }
         assert s.places == [Place.Kept, .Chosen, .Aside]
         s.write(info, 8, b"aabbbbbb")?
         s.write(info, 16, b"bbbbcccc")?
         assert std.sys.Fs.read_text("/dl/t/a")? == "aaaaaaaaaa" && std.sys.Fs.read_text("/dl/t/c")? == "mine"
         // The user deleted the one that was kept.
-        s.settle_all(info, bloodrent.pieces.Bitfield.new(4))
+        assert !s.is_lost(info, 0, have)
+        std.sys.Fs.remove("/dl/t/a")?
+        assert s.is_lost(info, 0, have) && !s.is_lost(info, 2, have)
+        s.settle(info, 0, bloodrent.pieces.Bitfield.new(4))
         assert s.places == [Place.Aside, .Chosen, .Aside]
+        std.sys.write_text("/dl/t/a", "aaaaaaaaaa")?
         s.places[0] = .Kept
         s.delete(info)?
         assert !std.sys.Fs.exists("/dl/t/a")? && !std.sys.Fs.exists("/dl/t/b")? && !std.sys.Fs.exists("/state/x.parts")?

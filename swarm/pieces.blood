@@ -133,8 +133,9 @@ pub fn Picker.set_wanted(mut p: Picker, wanted: Bitfield) {
 
 pub fn Picker.wants(p: Picker, piece: u64) -> bool { p.wanted.has(piece) }
 
-/// How many pieces are wanted and not here.
-pub fn Picker.missing(p: Picker) -> u64 {
+/// How many pieces are wanted and not here. Stops counting above `enough`, since a torrent can have a
+/// million pieces and this is asked for every block.
+pub fn Picker.missing(p: Picker, enough: u64) -> u64 {
     if p.wanted.is_full() { return p.have.len() - p.have.count() }
     let n: u64 = 0
     for i in 0..p.wanted.bits.len() {
@@ -144,12 +145,13 @@ pub fn Picker.missing(p: Picker) -> u64 {
             rest &= rest - 1
             n += 1
         }
+        if n > enough { return n }
     }
     n
 }
 
 /// Everything wanted is here.
-pub fn Picker.is_finished(p: Picker) -> bool { p.missing() == 0 }
+pub fn Picker.is_finished(p: Picker) -> bool { p.missing(0) == 0 }
 
 pub fn Picker.peer_joined(mut p: Picker, has: Bitfield) {
     for i in 0..p.availability.len() {
@@ -284,7 +286,7 @@ priv fn Picker.is_started(p: Picker, piece: u64) -> bool {
 
 /// Every wanted piece is here or started, and every block of those is here or requested.
 pub fn Picker.is_endgame(p: Picker) -> bool {
-    if p.partials.is_empty() || p.partials.len() < p.missing() { return false }
+    if p.partials.is_empty() || p.partials.len() < p.missing(p.partials.len()) { return false }
     for k in 0..p.partials.len() {
         if p.partials[k].blocks.contains(.Missing) { return false }
     }

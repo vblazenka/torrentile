@@ -17,7 +17,13 @@ pub enum Place {
     /// To the side file. A piece can span a file that is wanted and one that isn't, and has to be kept
     /// whole to be checked and shared, but no unwanted file should appear for that.
     Aside
+    /// Chosen while the disk was being checked, when nobody knows what the side file has of it. Until
+    /// `move_due`, its data goes to the side file.
+    Due
 }
+
+pub fn Place.is_chosen(p: Place) -> bool { p == .Chosen || p == .Due }
+priv fn Place.is_aside(p: Place) -> bool { p == .Aside || p == .Due }
 
 @derive(Copy)
 priv struct OpenFile {
@@ -57,33 +63,47 @@ pub fn Store.wanted(s: Store, info: bloodrent.meta.Info) -> bloodrent.pieces.Bit
     if s.places.is_empty() { return bloodrent.pieces.Bitfield.full(info.piece_count()) }
     let out = bloodrent.pieces.Bitfield.new(info.piece_count())
     for i in 0..info.files.len() {
-        if info.files[i].pad || s.places[i] != .Chosen { continue }
+        if info.files[i].pad || !s.places[i].is_chosen() { continue }
         for p in pieces_of(info, i) { let _ = out.set(p) }
     }
     out
 }
 
 /// The pieces that hold data of file `index`.
-priv fn pieces_of(info: bloodrent.meta.Info, index: u64) -> std.Range {
+pub fn pieces_of(info: bloodrent.meta.Info, index: u64) -> std.Range {
     let f = info.files[index]
     if f.len == 0 { return 0..0 }
     f.offset / info.piece_len..(f.offset + f.len - 1) / info.piece_len + 1
 }
 
-/// Leaves file `index` out. Call `settle_all` after the last one.
+/// Leaves file `index` out. Call `settle` once it is known which pieces are on disk.
 pub fn Store.skip(mut s: Store, info: bloodrent.meta.Info, index: u64) {
-    if s.place(index) != .Chosen { return }
     if s.places.is_empty() { s.places = Vec.filled<Place>(info.files.len(), .Chosen) }
-    s.places[index] = .Kept
+    s.places[index] = match s.places[index] {
+        .Chosen | .Kept => .Kept
+        .Due | .Aside => .Aside
+    }
 }
 
-/// Sends the data of files left out to the side file if none of it is on disk. Then a file of that name
-/// is not ours, or was deleted, and must be left alone. Call it whenever it becomes known which pieces are
-/// on disk, which `have` says.
-pub fn Store.settle_all(mut s: Store, info: bloodrent.meta.Info, have: bloodrent.pieces.Bitfield) {
-    for i in 0..s.places.len() {
-        if s.places[i] == .Kept && !holds_any(have, pieces_of(info, i)) { s.places[i] = .Aside }
+/// Sends the data of file `index` to the side file if it was left out and none of it is on disk, going by
+/// the pieces in `have`. Then a file of that name is not ours, or was deleted, and must be left alone.
+pub fn Store.settle(mut s: Store, info: bloodrent.meta.Info, index: u64, have: bloodrent.pieces.Bitfield) {
+    if s.place(index) == .Kept && !holds_any(have, pieces_of(info, index)) { s.places[index] = .Aside }
+}
+
+/// Whether any of the torrent's files is on disk. If none is, the whole disk may be away.
+pub fn Store.finds_files(s: Store, info: bloodrent.meta.Info) -> bool needs { std.sys.Fs } {
+    for i in 0..info.files.len() {
+        if !info.files[i].pad && stamp_of(std.path.join(s.dir, info.files[i].path)).len > 0 { return true }
     }
+    false
+}
+
+/// Whether file `index` is gone although it should hold pieces of `have`: somebody deleted it.
+pub fn Store.is_lost(s: Store, info: bloodrent.meta.Info, index: u64, have: bloodrent.pieces.Bitfield) -> bool needs { std.sys.Fs } {
+    let f = info.files[index]
+    if f.pad || f.len == 0 || s.place(index).is_aside() { return false }
+    stamp_of(std.path.join(s.dir, f.path)).len == 0 && holds_any(have, pieces_of(info, index))
 }
 
 priv fn holds_any(have: bloodrent.pieces.Bitfield, pieces: std.Range) -> bool {
@@ -91,10 +111,10 @@ priv fn holds_any(have: bloodrent.pieces.Bitfield, pieces: std.Range) -> bool {
     false
 }
 
-/// Takes file `index` in, and brings what the side file has of it. Call `tidy` after the last one. When
-/// this fails, the file is still left out.
+/// Takes file `index` in, and brings what the side file has of it. When this fails, the file
+/// is still left out.
 pub fn Store.choose(mut s: Store, info: bloodrent.meta.Info, index: u64, have: bloodrent.pieces.Bitfield) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if s.place(index) == .Aside {
+    if s.place(index).is_aside() {
         let f = info.files[index]
         for p in pieces_of(info, index) {
             if !have.has(p) { continue }
@@ -111,11 +131,29 @@ pub fn Store.choose(mut s: Store, info: bloodrent.meta.Info, index: u64, have: b
     if !s.places.is_empty() { s.places[index] = .Chosen }
 }
 
-/// Deletes the side file when nothing is in it any more.
-pub fn Store.tidy(mut s: Store) needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !s.places.contains(.Aside) { s.delete_side()? }
+/// Call after the last `choose` or `choose_later`.
+pub fn Store.tidy(mut s: Store) {
     if s.places.find_index({ x => x != .Chosen }) is .None { s.places.clear() }
 }
+
+/// Takes file `index` in while the disk is being checked.
+pub fn Store.choose_later(mut s: Store, index: u64) {
+    if s.place(index).is_aside() { s.places[index] = .Due } else if !s.places.is_empty() { s.places[index] = .Chosen }
+}
+
+/// Brings the data of the files that `choose_later` took in. When this fails, it can be tried again.
+pub fn Store.move_due(mut s: Store, info: bloodrent.meta.Info, have: bloodrent.pieces.Bitfield) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..info.files.len() {
+        if s.place(i) != .Due { continue }
+        let moved = try s.choose(info, i, have)
+        if moved is .Err(_) { s.places[i] = .Due }
+        moved?
+    }
+    s.tidy()
+}
+
+/// Whether there may be data in the side file that is still needed.
+pub fn Store.uses_side(s: Store) -> bool { s.places.contains(.Aside) || s.places.contains(.Due) }
 
 pub fn Store.delete_side(mut s: Store) needs { std.sys.Fs } fails { std.sys.IoError } {
     s.close()
@@ -127,7 +165,7 @@ pub fn Store.is_aside(s: Store, info: bloodrent.meta.Info, at: u64, len: u64) ->
     if s.places.is_empty() { return false }
     let i = file_at(info, at)
     while i < info.files.len() && info.files[i].offset < at + len {
-        if info.files[i].len > 0 && !info.files[i].pad && s.places[i] != .Aside { return false }
+        if info.files[i].len > 0 && !info.files[i].pad && !s.places[i].is_aside() { return false }
         i += 1
     }
     true
@@ -173,7 +211,7 @@ priv fn Store.claim(mut s: Store, info: bloodrent.meta.Info, index: u64, st: std
 /// Claims the files that are on disk already.
 pub fn Store.claim_existing(mut s: Store, info: bloodrent.meta.Info) needs { std.sys.Fs } fails { std.sys.IoError } {
     for i in 0..info.files.len() {
-        if info.files[i].pad || s.place(i) == .Aside { continue }
+        if info.files[i].pad || s.place(i).is_aside() { continue }
         if (try std.sys.Fs.stat(std.path.join(s.dir, info.files[i].path))).ok() is .Some(st) { s.claim(info, i, st)? }
     }
 }
@@ -198,7 +236,7 @@ pub fn Store.write(mut s: Store, info: bloodrent.meta.Info, at: u64, data: [u8])
         let inside = at + done - info.files[i].offset
         let n = std.num.min(data.len() - done, info.files[i].len - inside)
         if n > 0 && !info.files[i].pad {
-            let aside = s.place(i) == .Aside
+            let aside = s.place(i).is_aside()
             let f = std.os.from_raw(s.file(info, if aside { SIDE } else { i }, true)?)
             let wrote = try {
                 let known = aside || s.claimed.contains(i)
@@ -224,7 +262,7 @@ pub fn Store.read(mut s: Store, info: bloodrent.meta.Info, at: u64, len: u64, mu
         if info.files[i].pad {
             for _ in 0..n { into.push_byte(0) }
         } else if n > 0 {
-            let aside = s.place(i) == .Aside
+            let aside = s.place(i).is_aside()
             let f = std.os.from_raw(s.file(info, if aside { SIDE } else { i }, false)?)
             let got = try std.sys.Fs.read_at(f, if aside { at + done } else { inside }, n, mut into)
             let _ = std.os.into_raw(move f)
@@ -254,9 +292,9 @@ pub struct Stamp {
 pub fn Store.stamps(s: Store, info: bloodrent.meta.Info) -> Vec<Stamp> needs { std.sys.Fs } {
     let out: Vec<Stamp> = []
     for i in 0..info.files.len() {
-        out.push(if s.place(i) == .Aside { Stamp { len: 0, modified: 0 } } else { stamp_of(std.path.join(s.dir, info.files[i].path)) })
+        out.push(if s.place(i).is_aside() { Stamp { len: 0, modified: 0 } } else { stamp_of(std.path.join(s.dir, info.files[i].path)) })
     }
-    if s.places.contains(.Aside) { out.push(stamp_of(s.side)) }
+    if s.uses_side() { out.push(stamp_of(s.side)) }
     out
 }
 
@@ -271,7 +309,7 @@ pub fn Store.delete(mut s: Store, info: bloodrent.meta.Info) needs { std.sys.Fs 
     let folders: Vec<str> = []
     for i in 0..info.files.len() {
         let f = info.files[i]
-        if f.pad || s.place(i) == .Aside { continue }
+        if f.pad || s.place(i).is_aside() { continue }
         let path = std.path.join(s.dir, f.path)
         if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
         let folder = f.path.clone()

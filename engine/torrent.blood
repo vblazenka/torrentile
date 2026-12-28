@@ -135,26 +135,48 @@ pub fn Torrent.restore_places(mut t: Torrent, places: Vec<bloodrent.store.Place>
 fn Torrent.choose(mut t: Torrent, file: Option<u64>, chosen: bool) -> bool needs { std.sys.Fs } {
     let changed = false
     for i in 0..t.info.files.len() {
-        if t.info.files[i].pad || file is .Some(only) && only != i || chosen == (t.store.place(i) == .Chosen) { continue }
+        if t.info.files[i].pad || file is .Some(only) && only != i || chosen == t.store.place(i).is_chosen() { continue }
         changed = true
-        if chosen {
+        if chosen && t.checking is .Some(_) {
+            t.store.choose_later(i)
+        } else if chosen {
+            // What was left of it may have been deleted since.
+            t.forget_lost(i)
             t.store.choose(t.info, i, t.picker.have) catch { e => {
                 t.stop(e, "write")
                 break
             } }
         } else {
             t.store.skip(t.info, i)
+            // During a check it isn't known yet what is on disk.
+            if t.checking is .None { t.store.settle(t.info, i, t.picker.have) }
         }
     }
     if !changed { return false }
-    // During a check it isn't known yet what is on disk.
-    if t.checking is .None { t.store.settle_all(t.info, t.picker.have) }
-    t.store.tidy() catch { e => t.stop(e, "delete") }
+    t.store.tidy()
     t.picker.set_wanted(t.store.wanted(t.info))
     if t.can_transfer() { t.create_empty_files() }
     t.store.close()
     t.dirty = true
     true
+}
+
+/// If file `index` was deleted, forgets the pieces it held. Returns whether it was.
+fn Torrent.forget_lost(mut t: Torrent, index: u64) -> bool needs { std.sys.Fs } {
+    if !t.store.is_lost(t.info, index, t.picker.have) { return false }
+    for p in bloodrent.store.pieces_of(t.info, index) { t.picker.have.clear(p) }
+    t.dirty = true
+    true
+}
+
+/// Puts files in their place now that it is known what is on disk. It can stop the torrent.
+pub fn Torrent.settle(mut t: Torrent) needs { std.sys.Fs } {
+    // With nothing there, the disk may be away, and what was left on it comes back with it.
+    if t.store.finds_files(t.info) {
+        for i in 0..t.store.places.len() { t.store.settle(t.info, i, t.picker.have) }
+    }
+    t.store.move_due(t.info, t.picker.have) catch { e => t.stop(e, "write") }
+    t.store.close()
 }
 
 /// Prepares to use the files. What `have` says is trusted if the files still look as they did in
@@ -164,11 +186,11 @@ pub fn Torrent.open_files(mut t: Torrent, have: [u8], stamps: Vec<bloodrent.stor
     let found = t.store.stamps(t.info)
     if found.len() == stamps.len() && same_stamps(found, stamps) && bloodrent.pieces.Bitfield.from_bytes(have, t.info.piece_count()) is .Some(bits) {
         t.picker.have = move bits
-    } else if found.find_index({ s => s.len > 0 }) is .Some(_) {
+    } else if t.store.finds_files(t.info) {
         t.checking = .Some(0)
     }
     if t.checking is .Some(_) { return }
-    t.store.settle_all(t.info, t.picker.have)
+    t.settle()
     if !t.paused { t.create_empty_files() }
 }
 
@@ -213,11 +235,12 @@ pub fn Torrent.check_next(mut t: Torrent, mut buffer: std.bytes.Bytes) needs { s
     t.checking = .None
     t.check_anyway = false
     t.dirty = true
-    t.store.settle_all(t.info, t.picker.have)
+    t.settle()
     if !t.paused { t.create_empty_files() }
 }
 
-/// Appends a block to `out`. Returns false, with `out` as it was, when the torrent had to stop.
+/// Appends a block to `out`. Returns false, with `out` as it was, when the torrent had to stop, or when it
+/// turns out that some of the data was deleted with a file that was left out.
 pub fn Torrent.read_block(mut t: Torrent, b: bloodrent.wire.Block, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
     let before = out.len()
     bloodrent.wire.push_piece_head(mut out, b)
@@ -227,7 +250,13 @@ pub fn Torrent.read_block(mut t: Torrent, b: bloodrent.wire.Block, mut out: std.
     } catch {
         e => {
             out.truncate(before)
-            t.stop(e, "read")
+            let lost = false
+            for i in 0..t.store.places.len() {
+                if t.store.place(i) != .Kept || !t.forget_lost(i) { continue }
+                t.store.settle(t.info, i, t.picker.have)
+                lost = true
+            }
+            if !lost { t.stop(e, "read") }
             false
         }
     }
