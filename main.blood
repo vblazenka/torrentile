@@ -36,6 +36,8 @@ struct Options {
     private_trackers: bool = false
     /// A file for `bloodrent.ui.Script`.
     script: Option<str> = .None
+    /// Nobody is there to close a message.
+    unattended: bool = false
     help: bool = false
     add: Vec<str> = []
 }
@@ -64,9 +66,12 @@ fn parse_options(args: Vec<str>, home: str) -> Options fails { BadUsage } {
             match a {
                 "--dir" => { o.dir = .Some(move value) }
                 "--state" => { o.state = move value }
-                "--script" => { o.script = .Some(move value) }
+                "--script" => {
+                    o.script = .Some(move value)
+                    o.unattended = true
+                }
                 // For the window library.
-                "--headless-render" | "--frames" => {}
+                "--headless-render" | "--frames" => { o.unattended = true }
                 _ => fail BadUsage { message: "unknown option $a" }
             }
         } else {
@@ -132,7 +137,7 @@ fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 need
         session.release()
         std.sys.Stdio.eprintln("bloodrent: already running with the list in ${options.state}")
         // Started from Finder or a browser, there is nobody to read that.
-        if options.window { bloodrent.opened.explain("bloodrent is already running", "Another copy uses the same list of torrents. Quit that one first, or add the torrent there.") }
+        if options.window && !options.unattended { bloodrent.opened.explain("bloodrent is already running", "Another copy uses the same list of torrents. Quit that one first, or add the torrent there.") }
         return 1
     }
     scope {
