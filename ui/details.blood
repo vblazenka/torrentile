@@ -172,6 +172,7 @@ priv fn rest(mut v: ui.View<Msg>, total: u64, max: u64, look: Look) {
 }
 
 priv const NUM: ui.Sizing = ui.Sizing.Fixed { pt: 78.0 }
+priv const PLAY_W: ui.Sizing = ui.Sizing.Fixed { pt: 44.0 }
 
 priv fn files(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64, look: Look) {
     if d.files.is_empty() {
@@ -183,12 +184,14 @@ priv fn files(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64, look: Loo
     let every: Tick = if chosen == d.files.len() { .On } else if chosen == 0 { .Off } else { .Mixed }
     let total = count(d.files.len(), "file")
     let head = v.style(text_style(11.5, ui.FACE_MEDIUM, .Right, FAINT))
+    let playable = d.files.find_index({ f => !f.address.is_empty() }) is .Some(_)
     table(mut v, "files", { mut v =>
         checkbox(mut v, "every", "Download all files", every, .ChooseFile { id: d.id, file: .None, chosen: every != .On })
         line(mut v, "name", if every == .On { total.clone() } else { "$chosen of $total" }, .Fill, SMALL_LINE, look.heading)
         line(mut v, "folder", "Folder", .Fill, SMALL_LINE, look.heading)
         line(mut v, "size", "Size", NUM, SMALL_LINE, head)
         line(mut v, "done", "Done", NUM, SMALL_LINE, head)
+        if playable { line(mut v, "play", "", PLAY_W, SMALL_LINE, head) }
     }, { mut v =>
         for i in 0..std.num.min(d.files.len(), max) {
             let f = d.files[i]
@@ -201,6 +204,11 @@ priv fn files(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64, look: Loo
                 line(mut v, "folder", if from == 0 { "" } else { f.path[..slash] }, .Fill, LINE, look.muted)
                 line(mut v, "size", bloodrent.text.size(f.size), NUM, LINE, look.muted_end)
                 line(mut v, "done", f.done_text(), NUM, LINE, look.muted_end)
+                if !f.address.is_empty() {
+                    small_button(mut v, "play", "Play", PLAY_W, .Play { id: d.id, address: f.address.clone() })
+                } else if playable {
+                    v.spacer("play", PLAY_W, .Fixed { pt: 1.0 })
+                }
             }
         }
         rest(mut v, d.files.len(), max, look)

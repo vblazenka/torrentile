@@ -133,6 +133,20 @@ fn choice(mut v: ui.View<Msg>, key: str, label: str, chosen: bool, move msg: Msg
     v.describe_radio(chosen)
 }
 
+/// A button that fits in a row of a table.
+fn small_button(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, move msg: Msg) {
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center)
+        color: .Some(color(ACCENT))
+        bg: .Some(wash(0.07))
+        hover_bg: .Some(wash(0.13))
+        pressed_bg: .Some(wash(0.18))
+        radius: 5.0
+        pad: ui.Insets.xy(6.0, 2.0)
+    })
+    v.button_box(key, label, w, .Fixed { pt: 19.0 }, st, move msg)
+}
+
 fn separator(mut v: ui.View<Msg>, key: str) {
     let st = v.style(ui.Style { bg: .Some(wash(0.07)) })
     v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style: st })

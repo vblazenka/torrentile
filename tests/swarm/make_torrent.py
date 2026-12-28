@@ -72,3 +72,7 @@ for label, names in {"case": ["Read.bin", "read.bin"], "accent": ["\u00e9.bin", 
     write(raw, 200, 80_000)
     finish(o.out, label, {"name": label, "piece length": 16384, "pieces": pieces([raw], 16384),
                           "files": [{"length": 40_000, "path": [n]} for n in names]}, o.announce, o.peer)
+# For a player that reads while the download goes on.
+film = os.path.join(data, "film.mp4")
+write(film, 300, 24_000_000)
+finish(o.out, "film", {"name": "film.mp4", "piece length": PIECE, "length": 24_000_000, "pieces": pieces([film], PIECE)}, o.announce, o.peer)

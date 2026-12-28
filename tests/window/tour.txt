@@ -1,8 +1,9 @@
 # What run.sh does in the window. The format is described in ui/script.blood.
 2 select 1
 4 tab Peers
-6 toggle
+6 tab Files
 8 toggle
-10 ask-remove
-12 delete
-14 quit
+10 toggle
+12 ask-remove
+14 delete
+16 quit
