@@ -86,6 +86,18 @@ fn button(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, move msg: Msg) 
     v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, st, move msg)
 }
 
+/// Looks like a button that can't be pressed yet, and takes neither clicks nor the focus.
+fn resting_button(mut v: ui.View<Msg>, key: str, label: str) {
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+        color: .Some(color(FAINT))
+        bg: .Some(wash(0.05))
+        radius: 6.0
+        pad: ui.Insets.xy(12.0, 6.0)
+    })
+    v.text_box(key, label, .Hug, .Fixed { pt: 28.0 }, st)
+}
+
 /// A choice in a row of them, such as a tab.
 fn choice(mut v: ui.View<Msg>, key: str, label: str, chosen: bool, move msg: Msg) {
     let st = v.style(ui.Style {
