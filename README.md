@@ -21,7 +21,8 @@ blood build -o bloodrent
 ```
 
 Downloads go to `~/Downloads` unless you choose another folder at the bottom of the window. The list of
-torrents and what is already downloaded are kept in `~/Library/Application Support/bloodrent`.
+torrents and what is already downloaded are kept in `~/Library/Application Support/bloodrent`. Only one
+copy at a time can use that list; `--state FOLDER` gives another copy its own.
 
 Open the app once before you click a magnet link or double-click a torrent file, so that macOS learns what
 it opens. If another program opens torrent files instead, choose bloodrent under "Open with" in Finder's Get

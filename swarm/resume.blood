@@ -131,6 +131,37 @@ pub fn decode(bytes: [u8]) -> Record fails { Error } {
     }
 }
 
+/// Whether this program may use a state folder.
+pub linear enum Claim {
+    Mine(std.sys.Fs.Lock)
+    /// Another one does, and both would write the same files.
+    Taken
+    /// The disk can't tell. Some network disks have no locks.
+    Unknown
+}
+
+/// Claims `state_dir` until `release` or the end of the program. Waits a moment for one that is just
+/// quitting.
+pub fn claim(state_dir: str) -> Claim needs { std.sys.Clock, std.sys.Fs } {
+    let got = try {
+        std.sys.Fs.make_dir_all(state_dir)?
+        std.sys.Fs.lock_path_within(std.path.join(state_dir, "list"), std.time.millis(1500))?
+    }
+    match move got {
+        .Ok(lock) => .Mine(move lock)
+        .Err(e) => if e.kind is .TimedOut { .Taken } else { .Unknown }
+    }
+}
+
+pub fn Claim.is_taken(c: Claim) -> bool { c is .Taken }
+
+pub fn release(move c: Claim) needs { std.sys.Fs } {
+    match move c {
+        .Mine(lock) => std.sys.Fs.Lock.release(move lock)
+        .Taken | .Unknown => {}
+    }
+}
+
 priv fn file_of(state_dir: str, hash: bloodrent.meta.InfoHash) -> str {
     std.path.join(state_dir, "${hash.hex()}$SUFFIX")
 }
