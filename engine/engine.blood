@@ -29,8 +29,8 @@ pub layer Names.Live: Names needs { std.os.Libc } {
 
 /// Something slow, to be done on another thread.
 pub enum Job {
-    /// Give the reply to `Engine.announced`.
-    Announce { torrent: u64, announce: bloodrent.tracker.Announce }
+    /// Give the reply to `Engine.announced`. With `then_stop`, announce `.Stopped` after it.
+    Announce { torrent: u64, announce: bloodrent.tracker.Announce, then_stop: bool }
     /// Give the addresses to `Engine.resolved`.
     Resolve { host: str, port: u16 }
 }

@@ -127,8 +127,12 @@ pub fn Session.run_jobs(s: Session) needs { http.Client, std.sys.Clock, std.sys.
 
 fn do_job(job: bloodrent.engine.Job) -> Reply needs { http.Client, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } {
     match job {
-        .Announce { torrent, announce } => {
+        .Announce { torrent, announce, then_stop } => {
             let result = try bloodrent.tracker.announce(announce)
+            if then_stop {
+                // Nothing is left to do with the answer.
+                let _ = try bloodrent.tracker.announce(bloodrent.tracker.Announce { event: .Stopped, ..announce.clone() })
+            }
             let error = if result is .Err(e) { e.message.clone() } else { "" }
             .Announced { torrent, url: announce.url.clone(), reply: (move result).ok(), error }
         }

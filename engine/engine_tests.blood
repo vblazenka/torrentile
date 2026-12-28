@@ -176,6 +176,12 @@ test "trackers are told about the start, the end and the stop, and retried after
         a.announced(id, "udp://t:1", .Some(bloodrent.tracker.Reply { interval: 900 }), "")
         a.handle(.Pause(id))
         assert a.jobs.len() == 3 && event_of(a.jobs[2]) == .Stopped
+        // Finished, and gone before the next round of announces.
+        a.handle(.Resume(id))
+        a.torrents[0].trackers[0].started = true
+        a.torrents[0].trackers[0].finished = true
+        a.handle(.Pause(id))
+        assert a.jobs.len() == 4 && event_of(a.jobs[3]) == .Completed && a.jobs[3] is .Announce { then_stop: true, .. }
         a.shut_down()
     }
 }
