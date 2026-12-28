@@ -1,0 +1,279 @@
+/// One torrent: its data on disk, and where to find peers.
+namespace bloodrent.engine
+
+/// How many addresses to remember for one torrent.
+const MAX_CANDIDATES: u64 = 500
+const MAX_BANNED: u64 = 1000
+
+/// Someone who may have the torrent.
+@derive(Copy)
+pub struct Candidate {
+    pub addr: std.sys.SocketAddr
+    /// Connected, or trying to be.
+    pub busy: bool = false
+    /// Failed attempts since it last worked.
+    pub fails: u64 = 0
+    /// Not to be tried before this time.
+    pub next: u64 = 0
+}
+
+pub struct TrackerState {
+    pub url: str
+    pub status: str = "Waiting"
+    /// When to announce next.
+    pub next: u64 = 0
+    pub busy: bool = false
+    /// It knows about us, and wants to hear when we stop.
+    pub started: bool = false
+    pub finished: bool = false
+    pub fails: u64 = 0
+    pub seeds: Option<u64> = .None
+    pub leechers: Option<u64> = .None
+}
+
+/// A piece of a magnet link's description that is on its way.
+@derive(Copy)
+struct MetaPart {
+    have: bool = false
+    asked: u64 = 0
+}
+
+pub struct Torrent {
+    pub id: u64
+    pub source: bloodrent.meta.Source
+    pub dir: str
+    pub paused: bool = false
+    /// Why the torrent stopped, or empty.
+    pub error: str = ""
+    /// Wall-clock time in nanoseconds; the list's order.
+    pub added: u64
+    /// Whether the description is here. Until then `info` and `picker` are empty.
+    pub known: bool = false
+    pub info: bloodrent.meta.Info = bloodrent.meta.Info.unknown()
+    pub picker: bloodrent.pieces.Picker
+    pub store: bloodrent.store.Store
+    /// The next piece to compare with its hash, while existing files are checked.
+    pub checking: Option<u64> = .None
+    /// The check goes on although the torrent is paused, because the user asked for it.
+    pub check_anyway: bool = false
+    meta_data: Vec<u8> = []
+    meta_parts: Vec<MetaPart> = []
+    meta_since: u64 = 0
+    pub trackers: Vec<TrackerState> = []
+    pub candidates: Vec<Candidate> = []
+    pub banned: Vec<std.sys.SocketAddr> = []
+    pub uploaded: u64 = 0
+    pub downloaded: u64 = 0
+    pub down: bloodrent.peer.Rate = bloodrent.peer.Rate.new()
+    pub up: bloodrent.peer.Rate = bloodrent.peer.Rate.new()
+    next_choke: u64 = 0
+    next_optimistic: u64 = 0
+    /// The peer that is unchoked regardless of its speed, to find out whether it is any good.
+    optimistic: u64 = 0
+    /// Something worth saving changed.
+    pub dirty: bool = true
+    /// The DHT is looking for peers.
+    pub searching: bool = false
+    pub next_save: u64 = 0
+}
+
+pub fn Torrent.new(id: u64, move source: bloodrent.meta.Source, dir: str, added: u64, seed: u64) -> Torrent {
+    let trackers: Vec<TrackerState> = []
+    for url in source.trackers { trackers.push(TrackerState { url: url.clone() }) }
+    let candidates: Vec<Candidate> = []
+    for addr in source.peers { candidates.push(Candidate { addr }) }
+    Torrent {
+        id, source: move source, dir: dir.clone(), added
+        picker: bloodrent.pieces.Picker.new(bloodrent.meta.Info.unknown(), seed)
+        store: bloodrent.store.Store.new(dir)
+        trackers: move trackers
+        candidates: move candidates
+    }
+}
+
+pub fn Torrent.is_running(t: Torrent) -> bool { !t.paused && t.error.is_empty() && t.checking is .None }
+
+pub fn Torrent.is_checking(t: Torrent) -> bool { t.checking is .Some(_) && (!t.paused || t.check_anyway) }
+
+/// Blocks can go in and out.
+pub fn Torrent.can_transfer(t: Torrent) -> bool { t.known && t.is_running() }
+
+pub fn Torrent.is_complete(t: Torrent) -> bool { t.known && t.checking is .None && t.picker.have.is_full() }
+
+/// Bytes still missing, as trackers want it. A magnet link's size isn't known yet, but it isn't 0.
+pub fn Torrent.left(t: Torrent) -> u64 { if t.known { t.picker.left() } else { 1 } }
+
+/// Installs the description `raw`, which has already been matched with the torrent's hash.
+pub fn Torrent.describe(mut t: Torrent, raw: [u8], seed: u64) fails { bloodrent.meta.Error } {
+    t.info = bloodrent.meta.parse_info(raw)?
+    t.source.info_bytes = raw.to_vec()
+    t.source.name = t.info.name.clone()
+    t.picker = bloodrent.pieces.Picker.new(t.info, seed)
+    t.known = true
+    t.dirty = true
+}
+
+/// Prepares to use the files. What `have` says is trusted if the files still look as they did in
+/// `stamps`; otherwise, files that exist are checked piece by piece.
+pub fn Torrent.open_files(mut t: Torrent, have: [u8], stamps: Vec<bloodrent.store.Stamp>) needs { std.sys.Fs } {
+    let found = t.store.stamps(t.info)
+    if found.len() == stamps.len() && same_stamps(found, stamps) && bloodrent.pieces.Bitfield.from_bytes(have, t.info.piece_count()) is .Some(bits) {
+        t.picker.have = move bits
+    } else if found.find_index({ s => s.len > 0 }) is .Some(_) {
+        t.checking = .Some(0)
+    }
+    if !t.paused && t.checking is .None { t.create_empty_files() }
+}
+
+priv fn same_stamps(a: Vec<bloodrent.store.Stamp>, b: Vec<bloodrent.store.Stamp>) -> bool {
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+pub fn Torrent.create_empty_files(mut t: Torrent) needs { std.sys.Fs } {
+    if t.known { t.store.create_empty(t.info) catch { e => t.stop(e, "create") } }
+}
+
+/// Stops the torrent because of a disk error.
+pub fn Torrent.stop(mut t: Torrent, e: std.sys.IoError, doing: str) needs { std.sys.Fs } {
+    t.error = match e.kind {
+        .Other { code: 28 } => "The disk is full"
+        .Denied | .NotPermitted => "Not allowed to $doing files in ${t.dir}"
+        .UnexpectedEof | .NotFound => "Files are missing or were changed. Use Check files to repair them"
+        _ => "Could not $doing the files: ${e.kind.message()}"
+    }
+    t.dirty = true
+    t.store.close()
+}
+
+/// Checks the piece `checking` points at against its hash. `buffer` is scratch space.
+pub fn Torrent.check_next(mut t: Torrent, mut buffer: std.bytes.Bytes) needs { std.sys.Fs } {
+    let .Some(p) = t.checking else { return }
+    buffer.clear()
+    let read = try t.store.read(t.info, p * t.info.piece_len, t.info.piece_size(p), mut buffer)
+    if read.is_ok() && t.info.verify(p, buffer) { let _ = t.picker.have.set(p) } else { t.picker.have.clear(p) }
+    if p + 1 < t.info.piece_count() {
+        t.checking = .Some(p + 1)
+        return
+    }
+    t.checking = .None
+    t.check_anyway = false
+    t.dirty = true
+    if !t.paused { t.create_empty_files() }
+}
+
+/// Appends a block to `out`. Returns false, with `out` as it was, when the torrent had to stop.
+pub fn Torrent.read_block(mut t: Torrent, b: bloodrent.wire.Block, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    let before = out.len()
+    bloodrent.wire.push_piece_head(mut out, b)
+    try {
+        t.store.read(t.info, b.piece.to_u64() * t.info.piece_len + b.begin.to_u64(), b.len.to_u64(), mut out)?
+        true
+    } catch {
+        e => {
+            out.truncate(before)
+            t.stop(e, "read")
+            false
+        }
+    }
+}
+
+/// Writes a verified piece. Returns false when the torrent had to stop.
+pub fn Torrent.write_piece(mut t: Torrent, piece: u64, data: [u8]) -> bool needs { std.sys.Fs } {
+    try {
+        t.store.write(t.info, piece * t.info.piece_len, data)?
+        t.dirty = true
+        t.picker.have.set(piece)
+    } catch {
+        e => {
+            t.stop(e, "write")
+            false
+        }
+    }
+}
+
+fn Torrent.add_trackers(mut t: Torrent, urls: Vec<str>) {
+    for url in urls {
+        if t.trackers.find_index({ k => k.url == url }) is .Some(_) { continue }
+        t.trackers.push(TrackerState { url: url.clone() })
+        t.source.trackers.push(url.clone())
+        t.dirty = true
+    }
+}
+
+fn Torrent.delete_files(mut t: Torrent) needs { std.sys.Fs } fails { std.sys.IoError } { t.store.delete(t.info)? }
+
+/// Remembers a possible peer.
+pub fn Torrent.add_candidate(mut t: Torrent, addr: std.sys.SocketAddr) {
+    if addr.port() == 0 || t.candidates.len() >= MAX_CANDIDATES || t.banned.contains(addr) { return }
+    if t.candidates.find_index({ c => c.addr == addr }) is .None { t.candidates.push(Candidate { addr }) }
+}
+
+pub fn Torrent.ban(mut t: Torrent, addr: std.sys.SocketAddr) {
+    t.candidates.retain({ c => c.addr != addr })
+    if t.banned.len() < MAX_BANNED && !t.banned.contains(addr) { t.banned.push(addr) }
+}
+
+/// Picks someone to connect to and marks them busy.
+pub fn Torrent.next_candidate(mut t: Torrent, now: u64) -> Option<std.sys.SocketAddr> {
+    let best: Option<u64> = .None
+    let fewest = std.u64.MAX
+    for i in 0..t.candidates.len() {
+        let c = t.candidates[i]
+        if !c.busy && c.next <= now && c.fails < fewest {
+            best = .Some(i)
+            fewest = c.fails
+        }
+    }
+    let .Some(i) = best else { return .None }
+    t.candidates[i].busy = true
+    .Some(t.candidates[i].addr)
+}
+
+/// Notes that a connection to `addr` ended. One that `worked` can be tried again soon.
+pub fn Torrent.candidate_ended(mut t: Torrent, addr: std.sys.SocketAddr, worked: bool, now: u64) {
+    let .Some(i) = t.candidates.find_index({ c => c.addr == addr }) else { return }
+    t.candidates[i].busy = false
+    t.candidates[i].fails = if worked { 0 } else { t.candidates[i].fails + 1 }
+    let fails = t.candidates[i].fails
+    if fails > 5 {
+        let _ = t.candidates.try_remove(i)
+    } else {
+        t.candidates[i].next = now + (30 << fails) * SECOND
+    }
+}
+
+/// Notes how long the description is, as a peer says. The first claim counts until it proves wrong.
+fn Torrent.expect_metadata(mut t: Torrent, size: u64, now: u64) {
+    if t.known || !t.meta_parts.is_empty() || size == 0 || size > bloodrent.meta.MAX_INFO_LEN { return }
+    t.meta_data = Vec.filled<u8>(size, 0)
+    t.meta_parts = Vec.filled<MetaPart>((size - 1) / bloodrent.wire.BLOCK_LEN + 1, MetaPart {})
+    t.meta_since = now
+}
+
+fn Torrent.forget_metadata(mut t: Torrent) {
+    t.meta_data = []
+    t.meta_parts = []
+}
+
+/// The next part of the description to ask for. A part asked for five seconds ago is asked for again.
+fn Torrent.next_metadata_part(mut t: Torrent, now: u64) -> Option<u64> {
+    for i in 0..t.meta_parts.len() {
+        if t.meta_parts[i].have || t.meta_parts[i].asked != 0 && now < t.meta_parts[i].asked + 5 * SECOND { continue }
+        t.meta_parts[i].asked = std.num.max(now, 1)
+        return .Some(i)
+    }
+    .None
+}
+
+/// Stores part `i` of the description. Returns true when all parts are here.
+fn Torrent.receive_metadata(mut t: Torrent, i: u64, data: [u8]) -> bool {
+    if i >= t.meta_parts.len() || t.meta_parts[i].have { return false }
+    let at = i * bloodrent.wire.BLOCK_LEN
+    if data.len() != std.num.min(bloodrent.wire.BLOCK_LEN, t.meta_data.len() - at) { return false }
+    t.meta_data.copy_from_slice(at, data, 0, data.len())
+    t.meta_parts[i].have = true
+    t.meta_parts.find_index({ p => !p.have }) is .None
+}

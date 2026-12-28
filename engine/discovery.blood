@@ -1,0 +1,90 @@
+/// Connects the DHT to a socket and to the torrents.
+namespace bloodrent.engine
+
+/// Well-known nodes that introduce newcomers.
+const BOOTSTRAP: [str; 3] = ["router.bittorrent.com", "dht.transmissionbt.com", "router.utorrent.com"]
+const BOOTSTRAP_PORT: u16 = 6881
+
+/// Joins the DHT through `nodes`, saved from the last run, and the bootstrap hosts.
+pub fn Engine.join_dht(mut e: Engine, nodes: Vec<std.sys.SocketAddr>) needs { std.sys.Net, std.sys.Poll } {
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.unspecified(e.port)) catch { _ => return }
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    let raw = std.os.into_raw(move fd)
+    std.sys.Poll.register(mut e.poller, raw, std.sys.Token { raw: DHT_SOCKET }, std.sys.Interest.of(.Readable)) catch {
+        _ => {
+            std.sys.Net.close_quiet(std.os.from_raw(raw))
+            return
+        }
+    }
+    e.dht_socket = .Some(raw)
+    for n in nodes { e.dht.add_contact(n) }
+}
+
+/// Takes the addresses that `Job.Resolve` found.
+pub fn Engine.resolved(mut e: Engine, addrs: Vec<std.sys.SocketAddr>) {
+    for a in addrs { e.dht.add_contact(a) }
+}
+
+/// Reads the datagrams that have arrived.
+fn Engine.read_dht(mut e: Engine) needs { std.sys.Net } {
+    let .Some(raw) = e.dht_socket else { return }
+    for _ in 0..100 {
+        e.buffer.clear()
+        let f = std.os.from_raw(raw)
+        let got = try std.sys.Net.recv_from(f, mut e.buffer, 65536)
+        let _ = std.os.into_raw(move f)
+        match got {
+            .Ok(info) => e.dht.receive(info.addr, e.buffer, e.now)
+            .Err(err) => if is_would_block(err) { return }
+        }
+    }
+}
+
+/// Once a second: searches for the torrents that may use the DHT, and only while there are any.
+fn Engine.tend_dht(mut e: Engine) {
+    if e.dht_socket is .None { return }
+    let wanted = false
+    for t in 0..e.torrents.len() {
+        let want = e.torrents[t].is_running() && !e.torrents[t].info.private_only
+        wanted = wanted || want
+        if want == e.torrents[t].searching { continue }
+        e.torrents[t].searching = want
+        if want {
+            let hash = e.torrents[t].source.hash
+            let port: Option<u16> = if e.port != 0 { .Some(e.port) } else { .None }
+            e.dht.search(hash, port, e.now)
+        } else {
+            e.dht.forget(e.torrents[t].source.hash)
+        }
+    }
+    if !wanted { return }
+    if e.dht.node_count() == 0 && e.now >= e.next_bootstrap {
+        e.next_bootstrap = e.now + 60 * SECOND
+        for host in BOOTSTRAP { e.jobs.push(.Resolve { host: host.clone(), port: BOOTSTRAP_PORT }) }
+    }
+    e.dht.tick(e.now)
+}
+
+/// Sends the DHT's datagrams and passes on the peers it found.
+fn Engine.drain_dht(mut e: Engine) needs { std.sys.Net } {
+    let .Some(raw) = e.dht_socket else { return }
+    for d in std.mem.take(mut e.dht.outbox) {
+        let f = std.os.from_raw(raw)
+        // A datagram that can't be sent is as good as lost, which the DHT expects.
+        let _ = try std.sys.Net.send_to(f, d.to, d.bytes)
+        let _ = std.os.into_raw(move f)
+    }
+    for found in std.mem.take(mut e.dht.found) {
+        if e.torrents.find_index({ t => t.source.hash == found.hash }) is .Some(t) { e.torrents[t].add_candidate(found.addr) }
+    }
+}
+
+fn Engine.leave_dht(mut e: Engine) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let .Some(raw) = e.dht_socket else { return }
+    e.dht_socket = .None
+    let nodes = e.dht.contacts()
+    // Without an answer this time, the nodes from last time are still the best guess.
+    if !nodes.is_empty() { let _ = try bloodrent.resume.save_nodes(e.state_dir, nodes) }
+    let _ = try std.sys.Poll.deregister(mut e.poller, raw)
+    std.sys.Net.close_quiet(std.os.from_raw(raw))
+}

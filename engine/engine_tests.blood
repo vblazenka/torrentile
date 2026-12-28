@@ -1,0 +1,203 @@
+namespace bloodrent.engine
+
+/// The simulator accepts connections without saying from where.
+layer NoNames: Names {
+    fn peer_ip(_fd: std.os.Fd) -> Option<std.sys.Ipv4Addr> { .None }
+}
+
+/// A `.torrent` for two files, `t/a` and `t/sub/b`, whose contents join up to `data`.
+fn torrent_of(data: Vec<u8>, piece_len: u64, first: u64) -> std.bytes.Bytes {
+    let hashes: Vec<u8> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + piece_len, data.len())
+        hashes.push_bytes(bloodrent.meta.InfoHash.of(data.view_of()[at..end]).bytes)
+        at = end
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("d4:infod5:filesld6:lengthi${first}e4:pathl1:aeed6:lengthi${data.len() - first}e4:pathl3:sub1:beee4:name1:t12:piece lengthi${piece_len}e6:pieces")
+    bloodrent.bencode.push_bytes(mut out, hashes)
+    out.push_str("ee")
+    out
+}
+
+fn open_engine(name: str, seed: u64) -> Engine needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    Engine.open("/state/$name", std.sys.Poll.open()?, seed, [])
+}
+
+/// Puts the finished files in `/seed`, and the torrent file at `/t.torrent`.
+fn plant(data: Vec<u8>, piece_len: u64, first: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/seed/t/sub")?
+    std.sys.Fs.write("/seed/t/a", data.slice(0, first))?
+    std.sys.Fs.write("/seed/t/sub/b", data.slice(first, data.len()))?
+    std.sys.Fs.write("/t.torrent", torrent_of(data, piece_len, first).into_vec())?
+}
+
+fn status_of(e: Engine) -> bloodrent.view.Status { if e.torrents.is_empty() { .Failed } else { e.torrents[0].status() } }
+
+fn event_of(j: Job) -> bloodrent.tracker.Event { if j is .Announce { announce, .. } { announce.event } else { .Regular } }
+
+/// Runs both engines until `b` seeds or `seconds` of simulated time are over.
+fn run_until_seeding(mut a: Engine, mut b: Engine, seconds: u64) needs { Names, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let end = std.sys.Clock.now() + seconds * SECOND
+    while std.sys.Clock.now() < end && status_of(b) != .Seeding {
+        a.step(5_000_000)
+        b.step(5_000_000)
+    }
+}
+
+test "a torrent travels from a seeder to a leecher" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let data = std.rand.stream_bytes(7, 300_000)
+        plant(data, 32768, 100_001)?
+        let a = open_engine("a", 1)?
+        let b = open_engine("b", 2)?
+        a.handle(.Add { what: "/t.torrent", dir: "/seed" })
+        while status_of(a) == .Checking { a.step(0) }
+        assert status_of(a) == .Seeding
+        b.handle(.Add { what: "/t.torrent", dir: "/dl" })
+        assert status_of(b) == .Downloading
+        b.torrents[0].add_candidate(std.sys.SocketAddr.localhost(a.port))
+        run_until_seeding(mut a, mut b, 60)
+        assert status_of(b) == .Seeding
+        assert std.sys.Fs.read("/dl/t/a")? == data.slice(0, 100_001)
+        assert std.sys.Fs.read("/dl/t/sub/b")? == data.slice(100_001, 300_000)
+        assert b.torrents[0].downloaded == 300_000 && a.torrents[0].uploaded == 300_000
+        a.shut_down()
+        b.shut_down()
+    }
+}
+
+test "a magnet link fetches the description from a peer, then the files" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let data = std.rand.stream_bytes(8, 900_000)
+        // Tiny pieces make a description of more than one part.
+        plant(data, 1000, 5)?
+        let a = open_engine("a", 1)?
+        let b = open_engine("b", 2)?
+        a.handle(.Add { what: "/t.torrent", dir: "/seed" })
+        while status_of(a) == .Checking { a.step(0) }
+        let hash = a.torrents[0].source.hash.hex()
+        b.handle(.Add { what: "magnet:?xt=urn:btih:$hash&x.pe=127.0.0.1:${a.port}", dir: "/dl" })
+        assert status_of(b) == .FetchingInfo
+        run_until_seeding(mut a, mut b, 60)
+        assert status_of(b) == .Seeding
+        assert b.torrents[0].source.name == "t"
+        assert std.sys.Fs.read("/dl/t/sub/b")? == data.slice(5, 900_000)
+        a.shut_down()
+        b.shut_down()
+    }
+}
+
+test "an interrupted download goes on after a restart without checking again" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let data = std.rand.stream_bytes(9, 200_000)
+        plant(data, 32768, 100_000)?
+        let b = open_engine("b", 2)?
+        b.handle(.Add { what: "/t.torrent", dir: "/dl" })
+        assert b.torrents[0].write_piece(0, data.view_of()[..32768])
+        b.shut_down()
+        let saved = bloodrent.resume.load_all("/state/b")
+        assert saved.len() == 1
+        let again = open_engine("b", 3)?
+        for r in saved { again.restore(r.clone()) }
+        assert status_of(again) == .Downloading
+        assert again.torrents[0].picker.have.count() == 1
+        again.shut_down()
+        // Someone changes the file: now the saved state can't be trusted.
+        std.sys.Fs.write("/dl/t/a", [1, 2, 3])?
+        let third = open_engine("b", 4)?
+        for r in saved { third.restore(r.clone()) }
+        assert status_of(third) == .Checking
+        while status_of(third) == .Checking { third.step(0) }
+        assert third.torrents[0].picker.have.count() == 0
+        third.shut_down()
+    }
+}
+
+test "pausing stops transfers and removing can keep or delete the files" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        plant(std.rand.stream_bytes(1, 1000), 512, 10)?
+        let a = open_engine("a", 1)?
+        a.handle(.Add { what: "/t.torrent", dir: "/seed" })
+        while status_of(a) == .Checking { a.step(0) }
+        let id = a.torrents[0].id
+        a.torrents[0].up.add(4000)
+        a.torrents[0].up.tick()
+        assert a.torrents[0].up.per_second() == 1000
+        a.handle(.Pause(id))
+        assert status_of(a) == .Paused && a.torrents[0].up.per_second() == 0
+        a.handle(.Resume(id))
+        assert status_of(a) == .Seeding
+        a.handle(.Remove { id, delete_files: false })
+        assert a.torrents.is_empty() && std.sys.Fs.exists("/seed/t/a")?
+        assert bloodrent.resume.load_all("/state/a").is_empty()
+        a.handle(.Add { what: "/t.torrent", dir: "/seed" })
+        a.handle(.Remove { id: a.torrents[0].id, delete_files: true })
+        assert !std.sys.Fs.exists("/seed/t")?
+        a.shut_down()
+    }
+}
+
+test "adding something unusable or twice tells the user" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        plant(std.rand.stream_bytes(1, 1000), 512, 10)?
+        std.sys.write_text("/junk.torrent", "hello")?
+        let a = open_engine("a", 1)?
+        a.handle(.Add { what: "/junk.torrent", dir: "/dl" })
+        a.handle(.Add { what: "/missing.torrent", dir: "/dl" })
+        a.handle(.Add { what: "magnet:?dn=x", dir: "/dl" })
+        a.handle(.Add { what: "/t.torrent", dir: "/dl" })
+        a.handle(.Add { what: "/t.torrent", dir: "/dl" })
+        let s = a.snapshot()
+        assert s.torrents.len() == 1 && s.notices.len() == 4
+        assert s.notices[0] == "Could not add the torrent: this is not a torrent file"
+        assert s.notices[1] == "Could not read missing.torrent: No such file or directory"
+        assert s.notices[3] == "t is already in the list"
+        assert a.snapshot().notices.is_empty()
+        a.shut_down()
+    }
+}
+
+test "trackers are told about the start, the end and the stop, and retried after a failure" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let a = open_engine("a", 1)?
+        a.handle(.Add { what: "magnet:?xt=urn:btih:a9993e364706816aba3e25717850c26c9cd0d89d&tr=udp%3A%2F%2Ft%3A1", dir: "/dl" })
+        a.step(0)
+        assert a.jobs.len() == 1 && event_of(a.jobs[0]) == .Started
+        let id = a.torrents[0].id
+        a.announced(id, "udp://t:1", .None, "No answer")
+        assert a.torrents[0].trackers[0].status == "No answer"
+        let end = std.sys.Clock.now() + 50 * SECOND
+        while std.sys.Clock.now() < end { a.step(SECOND) }
+        assert a.jobs.len() == 1
+        while std.sys.Clock.now() < end + 20 * SECOND { a.step(SECOND) }
+        assert a.jobs.len() == 2 && event_of(a.jobs[1]) == .Started
+        a.announced(id, "udp://t:1", .Some(bloodrent.tracker.Reply { interval: 900 }), "")
+        a.handle(.Pause(id))
+        assert a.jobs.len() == 3 && event_of(a.jobs[2]) == .Stopped
+        a.shut_down()
+    }
+}
+
+test "pausing stops a check, resuming goes on with it, and a paused torrent can be checked on request" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        plant(std.rand.stream_bytes(1, 1000), 512, 10)?
+        let a = open_engine("a", 1)?
+        a.handle(.Add { what: "/t.torrent", dir: "/seed" })
+        let id = a.torrents[0].id
+        a.handle(.Pause(id))
+        a.step(0)
+        assert status_of(a) == .Paused && a.torrents[0].checking is .Some(_)
+        a.handle(.Resume(id))
+        while status_of(a) == .Checking { a.step(0) }
+        assert status_of(a) == .Seeding
+        a.handle(.Pause(id))
+        std.sys.Fs.write("/seed/t/a", [0])?
+        a.handle(.Recheck(id))
+        assert status_of(a) == .Checking
+        while status_of(a) == .Checking { a.step(0) }
+        assert status_of(a) == .Paused && a.torrents[0].picker.have.count() == 1
+        a.shut_down()
+    }
+}

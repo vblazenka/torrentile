@@ -1,0 +1,127 @@
+/// What the window shows.
+namespace bloodrent.engine
+
+/// How many stretches the piece map has.
+const MAP_CELLS: u64 = 200
+
+/// The current state of everything. Takes the pending `notices`.
+pub fn Engine.snapshot(mut e: Engine) -> bloodrent.view.Snapshot {
+    let torrents: Vec<bloodrent.view.Torrent> = []
+    let down: u64 = 0
+    let up: u64 = 0
+    for t in 0..e.torrents.len() {
+        let row = e.row(t)
+        down += row.down
+        up += row.up
+        torrents.push(move row)
+    }
+    let detail: Option<bloodrent.view.Detail> = if e.selected is .Some(id) && e.find(id) is .Some(t) { .Some(e.detail(t)) } else { .None }
+    bloodrent.view.Snapshot {
+        torrents: move torrents, detail: move detail, down, up, port: e.port, dht_nodes: e.dht.node_count()
+        notices: std.mem.take(mut e.notices)
+    }
+}
+
+pub fn Torrent.status(t: Torrent) -> bloodrent.view.Status {
+    if !t.error.is_empty() { return .Failed }
+    if t.is_checking() { return .Checking }
+    if t.paused { return .Paused }
+    if !t.known { return .FetchingInfo }
+    if t.picker.have.is_full() { .Seeding } else { .Downloading }
+}
+
+fn Engine.row(e: Engine, t: u64) -> bloodrent.view.Torrent {
+    let x = e.torrents[t]
+    let peers: u64 = 0
+    let seeds: u64 = 0
+    for p in e.peers {
+        if p.torrent != x.id || p.dead || p.phase != .Ready { continue }
+        peers += 1
+        if x.known && p.has.is_full() { seeds += 1 }
+    }
+    let speed = x.down.per_second()
+    let partial = x.picker.partial_bytes()
+    let done = match x.checking {
+        .Some(p) => std.num.min(p * x.info.piece_len, x.info.total)
+        .None => x.picker.done()
+    }
+    let left = if x.known { x.picker.left() - std.num.min(partial, x.picker.left()) } else { 0 }
+    bloodrent.view.Torrent {
+        id: x.id
+        name: bloodrent.text.printable(x.source.name, 300)
+        status: x.status()
+        error: x.error.clone()
+        size: x.info.total
+        done
+        down: speed
+        up: x.up.per_second()
+        peers, seeds
+        eta: if left > 0 && speed > 0 && x.can_transfer() { .Some(left / speed) } else { .None }
+        uploaded: x.uploaded
+        downloaded: x.downloaded
+        path: if x.known { std.path.join(x.dir, x.info.name) } else { x.dir.clone() }
+    }
+}
+
+fn Engine.detail(e: Engine, t: u64) -> bloodrent.view.Detail {
+    let x = e.torrents[t]
+    let files: Vec<bloodrent.view.File> = []
+    for f in x.info.files {
+        if !f.pad { files.push(bloodrent.view.File { path: bloodrent.text.printable(f.path, 500), size: f.len, done: x.done_between(f.offset, f.offset + f.len) }) }
+    }
+    let peers: Vec<bloodrent.view.Peer> = []
+    for p in e.peers {
+        if p.torrent != x.id || p.dead || p.phase != .Ready { continue }
+        peers.push(bloodrent.view.Peer {
+            address: if p.addr is .Some(a) { a.ip().text() } else { "Incoming" }
+            client: p.client.clone()
+            permille: if p.has.len() > 0 { p.has.count() * 1000 / p.has.len() } else { 0 }
+            down: p.down.per_second()
+            up: p.up.per_second()
+        })
+    }
+    let trackers: Vec<bloodrent.view.Tracker> = []
+    for k in x.trackers {
+        trackers.push(bloodrent.view.Tracker {
+            url: bloodrent.text.printable(k.url, 300), status: k.status.clone(), seeds: k.seeds, leechers: k.leechers
+            next: if !k.busy && k.next > e.now { .Some((k.next - e.now) / SECOND) } else { .None }
+        })
+    }
+    if e.dht_socket is .Some(_) {
+        let nodes = e.dht.node_count()
+        let status = if x.info.private_only { "Off: this torrent is private" } else if !x.searching { "Stopped" } else if nodes == 0 { "Connecting…" } else { "Working, $nodes nodes" }
+        trackers.push(bloodrent.view.Tracker { url: "Distributed hash table (DHT)", status })
+    }
+    bloodrent.view.Detail {
+        id: x.id, hash: x.source.hash.hex(), dir: x.dir.clone()
+        piece_len: if x.known { x.info.piece_len } else { 0 }
+        pieces: x.info.piece_count(), pieces_done: x.picker.have.count()
+        map: x.map(), files: move files, peers: move peers, trackers: move trackers
+    }
+}
+
+/// How many bytes from `from` to `to` are verified.
+fn Torrent.done_between(t: Torrent, from: u64, to: u64) -> u64 {
+    if to <= from { return 0 }
+    let n: u64 = 0
+    for p in from / t.info.piece_len..(to - 1) / t.info.piece_len + 1 {
+        if !t.picker.have.has(p) { continue }
+        let start = p * t.info.piece_len
+        n += std.num.min(to, start + t.info.piece_size(p)) - std.num.max(from, start)
+    }
+    n
+}
+
+fn Torrent.map(t: Torrent) -> Vec<u8> {
+    let pieces = t.info.piece_count()
+    let cells = std.num.min(pieces, MAP_CELLS)
+    let out: Vec<u8> = []
+    for c in 0..cells {
+        let from = c * pieces / cells
+        let to = (c + 1) * pieces / cells
+        let have: u64 = 0
+        for p in from..to { if t.picker.have.has(p) { have += 1 } }
+        out.push((have * 255 / (to - from)).to_u8())
+    }
+    out
+}

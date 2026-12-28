@@ -1,0 +1,201 @@
+/// Commands from the window, announces, and saving.
+namespace bloodrent.engine
+
+pub fn Engine.handle(mut e: Engine, command: bloodrent.view.Command) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    match command {
+        .Add { what, dir } => e.add(what, dir)
+        .Pause(id) => if e.find(id) is .Some(t) { e.pause(t) }
+        .Resume(id) => if e.find(id) is .Some(t) { e.resume(t) }
+        .Remove { id, delete_files } => if e.find(id) is .Some(t) { e.remove(t, delete_files) }
+        .Recheck(id) => if e.find(id) is .Some(t) { e.recheck(t) }
+        .Select(id) => { e.selected = id }
+        .Quit => e.shut_down()
+    }
+}
+
+/// Adds a `.torrent` file or a magnet link.
+fn Engine.add(mut e: Engine, what: str, dir: str) needs { std.sys.Clock, std.sys.Fs } {
+    let source = try {
+        if what.trim().starts_with("magnet:") { bloodrent.meta.parse_magnet(what)? } else { bloodrent.meta.parse_torrent(std.sys.Fs.read(what)?)? }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            e.notices.push("Could not read ${std.path.file_name(what) ?? what.clone()}: ${kind.message()}")
+            return
+        }
+        err => {
+            e.notices.push("Could not add the torrent: ${err.message()}")
+            return
+        }
+    }
+    if e.torrents.find_index({ t => t.source.hash == source.hash }) is .Some(t) {
+        e.torrents[t].add_trackers(source.trackers)
+        for addr in source.peers { e.torrents[t].add_candidate(addr) }
+        e.notices.push("${bloodrent.text.printable(e.torrents[t].source.name, 80)} is already in the list")
+        return
+    }
+    let t = e.insert(move source, dir, std.sys.Clock.wall().ns.to_u64())
+    if e.torrents[t].known { e.torrents[t].open_files([], []) }
+    e.save(t)
+}
+
+/// Puts a torrent in the list and returns its index.
+fn Engine.insert(mut e: Engine, move source: bloodrent.meta.Source, dir: str, added: u64) -> u64 {
+    e.last_id += 1
+    let raw = source.info_bytes.clone()
+    let t = Torrent.new(e.last_id, move source, dir, added, e.random.next())
+    if !raw.is_empty() {
+        t.describe(raw, e.random.next()) catch { err => { t.error = "This torrent can't be used: ${err.message()}" } }
+    }
+    e.torrents.push(move t)
+    e.torrents.len() - 1
+}
+
+/// Brings back a torrent from an earlier run.
+pub fn Engine.restore(mut e: Engine, move r: bloodrent.resume.Record) needs { std.sys.Fs } {
+    if e.torrents.find_index({ t => t.source.hash == r.source.hash }) is .Some(_) { return }
+    let t = e.insert(r.source.clone(), r.dir, r.added)
+    e.torrents[t].paused = r.paused
+    e.torrents[t].uploaded = r.uploaded
+    e.torrents[t].downloaded = r.downloaded
+    if e.torrents[t].known { e.torrents[t].open_files(r.have, r.stamps) }
+}
+
+/// Writes down what is needed to go on after a restart.
+fn Engine.save(mut e: Engine, t: u64) needs { std.sys.Fs } {
+    let r = bloodrent.resume.Record {
+        source: e.torrents[t].source.clone()
+        dir: e.torrents[t].dir.clone()
+        paused: e.torrents[t].paused
+        uploaded: e.torrents[t].uploaded
+        downloaded: e.torrents[t].downloaded
+        added: e.torrents[t].added
+        // Half-checked files must be checked again.
+        have: if e.torrents[t].checking is .None { e.torrents[t].picker.have.bytes().to_vec() } else { [] }
+        stamps: if e.torrents[t].checking is .None { e.torrents[t].store.stamps(e.torrents[t].info) } else { [] }
+    }
+    e.torrents[t].dirty = false
+    e.torrents[t].next_save = e.now + 30 * SECOND
+    bloodrent.resume.save(e.state_dir, r) catch { err => e.notices.push("Could not save the list of torrents: ${err.kind.message()}") }
+}
+
+fn Engine.pause(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    if e.torrents[t].paused { return }
+    e.torrents[t].paused = true
+    e.torrents[t].check_anyway = false
+    e.leave(t)
+    e.save(t)
+}
+
+fn Engine.resume(mut e: Engine, t: u64) needs { std.sys.Fs } {
+    if !e.torrents[t].paused && e.torrents[t].error.is_empty() { return }
+    e.torrents[t].paused = false
+    e.torrents[t].error = ""
+    if e.torrents[t].checking is .None { e.torrents[t].create_empty_files() }
+    e.save(t)
+}
+
+fn Engine.recheck(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    if !e.torrents[t].known { return }
+    e.leave(t)
+    e.torrents[t].error = ""
+    e.torrents[t].picker = bloodrent.pieces.Picker.new(e.torrents[t].info, e.random.next())
+    e.torrents[t].checking = .Some(0)
+    e.torrents[t].check_anyway = true
+}
+
+fn Engine.remove(mut e: Engine, t: u64, delete_files: bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    e.leave(t)
+    bloodrent.resume.forget(e.state_dir, e.torrents[t].source.hash) catch {
+        err => e.notices.push("${bloodrent.text.printable(e.torrents[t].source.name, 60)} will be back at the next start: ${err.kind.message()}")
+    }
+    if delete_files && e.torrents[t].known {
+        e.torrents[t].delete_files() catch { err => e.notices.push("Could not delete all files: ${err.kind.message()}") }
+    }
+    if e.torrents[t].searching { e.dht.forget(e.torrents[t].source.hash) }
+    let _ = e.torrents.try_remove(t)
+}
+
+/// Stops talking to peers and tells the trackers.
+fn Engine.leave(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    e.close_peers_of(e.torrents[t].id)
+    e.torrents[t].store.close()
+    // The speeds are averages, and would take seconds to run down.
+    e.torrents[t].down = bloodrent.peer.Rate.new()
+    e.torrents[t].up = bloodrent.peer.Rate.new()
+    for k in 0..e.torrents[t].trackers.len() {
+        if e.torrents[t].trackers[k].started { e.push_job(t, k, .Stopped) }
+        e.torrents[t].trackers[k].started = false
+        e.torrents[t].trackers[k].busy = false
+        e.torrents[t].trackers[k].next = 0
+        e.torrents[t].trackers[k].status = "Stopped"
+    }
+}
+
+/// Leaves every swarm, saves everything and closes all sockets. `jobs` then holds the last announces.
+pub fn Engine.shut_down(mut e: Engine) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    for t in 0..e.torrents.len() {
+        if !e.torrents[t].paused { e.leave(t) }
+        e.save(t)
+    }
+    // Connections that have not said yet which torrent they want.
+    for p in 0..e.peers.len() { e.close(p) }
+    e.peers.clear()
+    e.leave_dht()
+    if e.listener is .Some(fd) {
+        let _ = try std.sys.Poll.deregister(mut e.poller, fd)
+        std.sys.Net.close_quiet(std.os.from_raw(fd))
+        e.listener = .None
+    }
+    let _ = try std.sys.Poll.close(mut e.poller)
+}
+
+fn Engine.push_job(mut e: Engine, t: u64, k: u64, event: bloodrent.tracker.Event) {
+    e.jobs.push(.Announce {
+        torrent: e.torrents[t].id
+        announce: bloodrent.tracker.Announce {
+            url: e.torrents[t].trackers[k].url.clone()
+            hash: e.torrents[t].source.hash
+            peer_id: e.peer_id
+            port: e.port
+            uploaded: e.torrents[t].uploaded
+            downloaded: e.torrents[t].downloaded
+            left: e.torrents[t].left()
+            event
+        }
+    })
+}
+
+/// Queues an announce to every tracker that is due.
+fn Engine.announce_due(mut e: Engine, t: u64) {
+    for k in 0..e.torrents[t].trackers.len() {
+        if e.torrents[t].trackers[k].busy || e.now < e.torrents[t].trackers[k].next { continue }
+        let event: bloodrent.tracker.Event = if !e.torrents[t].trackers[k].started { .Started } else if e.torrents[t].trackers[k].finished { .Completed } else { .Regular }
+        e.torrents[t].trackers[k].busy = true
+        e.torrents[t].trackers[k].status = "Announcing…"
+        e.push_job(t, k, event)
+    }
+}
+
+/// Takes the reply to a job from `jobs`. `error` is empty when there was a reply.
+pub fn Engine.announced(mut e: Engine, torrent: u64, url: str, reply: Option<bloodrent.tracker.Reply>, error: str) {
+    let .Some(t) = e.find(torrent) else { return }
+    let .Some(k) = e.torrents[t].trackers.find_index({ x => x.url == url }) else { return }
+    // Stopped meanwhile: the answer to an old question.
+    if !e.torrents[t].trackers[k].busy { return }
+    e.torrents[t].trackers[k].busy = false
+    if reply is .Some(r) {
+        if e.torrents[t].trackers[k].started { e.torrents[t].trackers[k].finished = false }
+        e.torrents[t].trackers[k].started = true
+        e.torrents[t].trackers[k].fails = 0
+        e.torrents[t].trackers[k].status = "Working"
+        e.torrents[t].trackers[k].seeds = r.seeds
+        e.torrents[t].trackers[k].leechers = r.leechers
+        e.torrents[t].trackers[k].next = e.now + std.num.clamp(r.interval, 60, 3600) * SECOND
+        for addr in r.peers { e.torrents[t].add_candidate(addr) }
+    } else {
+        let fails = std.num.min(e.torrents[t].trackers[k].fails + 1, 6)
+        e.torrents[t].trackers[k].fails = fails
+        e.torrents[t].trackers[k].status = error.clone()
+        e.torrents[t].trackers[k].next = e.now + (30 << fails) * SECOND
+    }
+}
