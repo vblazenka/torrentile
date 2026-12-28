@@ -10,11 +10,21 @@ priv struct OpenFile {
     fd: i32
 }
 
+/// What a disk calls a file, whatever its name.
+@derive(Copy, Eq, Hash)
+priv struct FileId {
+    dev: u64
+    inode: u64
+}
+
 /// Reads and writes the torrent's data as if it were one long file. The caller must call `close`.
 pub struct Store {
     /// The download folder. The files lie inside it.
     pub dir: str
     priv open: Vec<OpenFile> = []
+    /// Which of the torrent's files each file on disk is, and whether a file is in there yet.
+    priv owners: Map<FileId, u64> = Map.new()
+    priv claimed: Set<u64> = Set.new()
 }
 
 pub fn Store.new(dir: str) -> Store { Store { dir: dir.clone() } }
@@ -40,6 +50,30 @@ priv fn Store.file(mut s: Store, info: bloodrent.meta.Info, index: u64, create: 
     fd
 }
 
+/// Notes that `st` describes file `index`. Fails if that file on disk is another file of the torrent
+/// already: the disk takes two names for one, as a Mac does with two spellings of `é`, and writing would
+/// destroy the other file. `parse_info` has dealt with upper and lower case.
+priv fn Store.claim(mut s: Store, info: bloodrent.meta.Info, index: u64, st: std.sys.Stat) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Some disks make up a number for an empty file, and a file with several hard links is the user's doing.
+    if st.len == 0 || st.inode == 0 || st.nlink > 1 { return }
+    let id = FileId { dev: st.dev, inode: st.inode }
+    if s.owners.get_view(id) is .Some(owner) && owner != index {
+        // The number may be used again after someone deleted the other file.
+        let now = (try std.sys.Fs.stat(std.path.join(s.dir, info.files[owner].path))).ok()
+        if now is .Some(o) && o.dev == st.dev && o.inode == st.inode { fail std.sys.io(.Exists, info.files[index].path) }
+    }
+    s.owners.insert(id, index)
+    let _ = s.claimed.insert(index)
+}
+
+/// Claims the files that are on disk already.
+pub fn Store.claim_existing(mut s: Store, info: bloodrent.meta.Info) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..info.files.len() {
+        if info.files[i].pad { continue }
+        if (try std.sys.Fs.stat(std.path.join(s.dir, info.files[i].path))).ok() is .Some(st) { s.claim(info, i, st)? }
+    }
+}
+
 /// The index of the file that holds byte `at`.
 priv fn file_at(info: bloodrent.meta.Info, at: u64) -> u64 {
     let lo: u64 = 0
@@ -61,9 +95,14 @@ pub fn Store.write(mut s: Store, info: bloodrent.meta.Info, at: u64, data: [u8])
         let n = std.num.min(data.len() - done, info.files[i].len - inside)
         if n > 0 && !info.files[i].pad {
             let f = std.os.from_raw(s.file(info, i, true)?)
-            let wrote = try std.sys.Fs.write_at(f, inside, data[done..done + n])
+            let wrote = try {
+                let known = s.claimed.contains(i)
+                if !known { s.claim(info, i, std.sys.Fs.stat_fd(f)?)? }
+                let _ = std.sys.Fs.write_at(f, inside, data[done..done + n])?
+                if !known { s.claim(info, i, std.sys.Fs.stat_fd(f)?)? }
+            }
             let _ = std.os.into_raw(move f)
-            let _ = wrote?
+            wrote?
         }
         done += n
         i += 1

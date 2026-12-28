@@ -76,3 +76,14 @@ test "links without a usable hash are refused" {
         assert r.contains("Invalid")
     }
 }
+
+priv fn entry(name: str) -> str { "d6:lengthi10e4:pathl${name.len()}:${name}ee" }
+
+test "files that would be one file on a Mac's disk get numbers, and padding doesn't" {
+    let pad = "d4:attr1:p6:lengthi10e4:pathl4:.pad2:10ee"
+    let listed = "${entry("Read.me")}${entry("read.me")}$pad${entry("read (2).me")}$pad${entry("READ.ME")}${entry("x")}${entry("X")}"
+    let info = parse_info(info_with("5:filesl${listed}e", 1))?
+    let paths: Vec<str> = []
+    for x in info.files { paths.push(x.path.clone()) }
+    assert paths == ["album/Read.me", "album/read (2).me", "album/.pad/10", "album/read (2) (2).me", "album/.pad/10", "album/READ (3).ME", "album/x", "album/X (2)"]
+}

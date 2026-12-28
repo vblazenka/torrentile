@@ -147,6 +147,7 @@ pub fn parse_info(raw: [u8]) -> Info fails { Error } {
     if hashes.len() % 20 != 0 { fail invalid("the piece hashes are damaged") }
     let name = safe_component(v.get_text("name.utf-8") ?? v.get_text("name") ?? "")?
     let files: Vec<File> = []
+    let taken: Map<str, u64> = Map.new()
     let total: u64 = 0
     if v.get("files") is .Some(listed) && listed.items() is .Some(list) {
         for i in 0..list.len() {
@@ -155,7 +156,8 @@ pub fn parse_info(raw: [u8]) -> Info fails { Error } {
             let parts = f.get("path.utf-8") ?? f.get("path") ?? fail invalid("a file has no path")
             let path = file_path(name, parts)?
             let pad = (f.get_text("attr") ?? "").contains("p")
-            files.push(File { path: move path, offset: total, len, pad })
+            // Padding is never written, and all of it may have one name.
+            files.push(File { path: if pad { move path } else { unused_path(mut taken, path) }, offset: total, len, pad })
             total = total.checked_add(len) catch { _ => fail invalid("the files are too large") }
         }
     } else {
@@ -181,6 +183,27 @@ priv fn file_path(root: str, parts: bloodrent.bencode.Value) -> str fails { Erro
         path.push(part)
     }
     path
+}
+
+/// `path`, or `path` with a number when an earlier file has that name. A Mac takes `Read.me` and
+/// `read.me` for one file, so upper and lower case count as the same. `taken` holds the names so far in
+/// lower case, each with the last number tried for it.
+priv fn unused_path(mut taken: Map<str, u64>, path: str) -> str {
+    let slash = path.rfind("/") ?? 0
+    let dot = path.rfind(".") ?? 0
+    let end = if dot > slash + 1 { dot } else { path.len() }
+    let key = std.text.ascii_lower_str(path)
+    let n = taken.get(key) ?? 1
+    let out = path.clone()
+    let out_key = key.clone()
+    while taken.contains(out_key) {
+        n += 1
+        out = "${path[..end]} ($n)${path[end..]}"
+        out_key = std.text.ascii_lower_str(out)
+    }
+    taken.insert(move out_key, 1)
+    if n > 1 { taken.insert(move key, n) }
+    out
 }
 
 /// One folder or file name, refused if it could point anywhere but inside its folder.
