@@ -1,6 +1,9 @@
 /// Commands from the window, announces, and saving.
 namespace bloodrent.engine
 
+/// Descriptions are at most `MAX_INFO_LEN` long. What else a torrent file holds is small.
+const MAX_TORRENT_FILE: u64 = 2 * bloodrent.meta.MAX_INFO_LEN
+
 pub fn Engine.handle(mut e: Engine, command: bloodrent.view.Command) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     match command {
         .Add { what, dir } => e.add(what, dir)
@@ -15,8 +18,14 @@ pub fn Engine.handle(mut e: Engine, command: bloodrent.view.Command) needs { std
 
 /// Adds a `.torrent` file or a magnet link.
 fn Engine.add(mut e: Engine, what: str, dir: str) needs { std.sys.Clock, std.sys.Fs } {
+    let link = what.trim().starts_with("magnet:")
+    // Anything can be called `.torrent`, and be opened by a double click.
+    if !link && (try std.sys.Fs.stat(what)).ok() is .Some(st) && st.len > MAX_TORRENT_FILE {
+        e.notices.push("Could not add the torrent: ${std.path.file_name(what) ?? what.clone()} is too large for a torrent file")
+        return
+    }
     let source = try {
-        if what.trim().starts_with("magnet:") { bloodrent.meta.parse_magnet(what)? } else { bloodrent.meta.parse_torrent(std.sys.Fs.read(what)?)? }
+        if link { bloodrent.meta.parse_magnet(what)? } else { bloodrent.meta.parse_torrent(std.sys.Fs.read(what)?)? }
     } catch {
         std.sys.IoError { kind, .. } => {
             e.notices.push("Could not read ${std.path.file_name(what) ?? what.clone()}: ${kind.message()}")
