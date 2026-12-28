@@ -10,6 +10,9 @@ const HELP: str = """
       --state FOLDER   where the list of torrents is kept
       --no-window      download without a window, print progress, and exit when done
       --seed           with --no-window: go on sharing until interrupted
+      --play           with --no-window: print an address for each video and audio
+                       file, to open in a player while it downloads, and go on
+                       until interrupted
       --no-dht         find peers only through trackers and other peers
       --allow-private-trackers
                        also use trackers on your own network, and the peers
@@ -31,6 +34,8 @@ struct Options {
     window: bool = true
     /// Without a window: keep going when everything is complete.
     seed: bool = false
+    /// Without a window: say where the files can be played.
+    play: bool = false
     dht: bool = true
     /// Off by default, so that a torrent can't make us send requests to devices on the user's network.
     private_trackers: bool = false
@@ -53,6 +58,8 @@ fn parse_options(args: Vec<str>, home: str) -> Options fails { BadUsage } {
             o.window = false
         } else if a == "--seed" {
             o.seed = true
+        } else if a == "--play" {
+            o.play = true
         } else if a == "--no-dht" {
             o.dht = false
         } else if a == "--allow-private-trackers" {
@@ -147,7 +154,7 @@ fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 need
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..WORKERS { workers.push_linear(fork { session.run_jobs(options.private_trackers) }) }
         for what in options.add { session.send(.Add { what: absolute(what), dir: dir.clone() }) }
-        if options.window { show_window(session, options.state, dir, home, move script) } else { show_progress(session, options.seed) }
+        if options.window { show_window(session, options.state, dir, home, move script) } else { show_progress(session, options) }
         session.send(.Quit)
         std.tasks.Task.join_ok(move engine)
         // Everything is saved. The next start needn't wait for the trackers.
@@ -203,20 +210,31 @@ fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, hom
     }) {}
 }
 
-/// Prints progress once a second until every torrent is complete, paused or failed; forever with `seed`.
-fn show_progress(session: bloodrent.session.Session, seed: bool) needs { std.sys.Clock, std.sys.Stdio } {
+/// Prints progress once a second until every torrent is complete, paused or failed; forever with `--seed`.
+/// With `--play`, forever too, and prints where each file can be played, once.
+fn show_progress(session: bloodrent.session.Session, options: Options) needs { std.sys.Clock, std.sys.Stdio } {
     let seen = false
+    let told: Vec<u64> = []
     while true {
         std.sys.Clock.sleep(std.time.millis(1000))
         let .Some(snap) = session.latest() else { continue }
         if !seen { say("Listening on port ${snap.port}") }
         for n in snap.notices { say(n) }
+        if options.play {
+            if snap.detail is .Some(d) && !d.files.is_empty() && !told.contains(d.id) {
+                told.push(d.id)
+                for f in d.files { if !f.address.is_empty() { say("Play ${f.path} at ${f.address}") } }
+            }
+            // Only the selected torrent comes with its files.
+            let next = snap.torrents.find_index({ t => t.size > 0 && !told.contains(t.id) })
+            if next is .Some(i) { session.send(.Select(.Some(snap.torrents[i].id))) }
+        }
         let busy = false
         for t in snap.torrents {
             say("${t.name}: ${t.status} ${bloodrent.text.percent(t.done, t.size)} of ${bloodrent.text.size(t.size)}, down ${bloodrent.text.speed(t.down)}, up ${bloodrent.text.speed(t.up)}, ${t.peers} peers${if t.error.is_empty() { "" } else { ", ${t.error}" }}")
             if t.status == .Checking || t.status == .FetchingInfo || t.status == .Downloading { busy = true }
         }
-        if seen && !busy && !seed { return }
+        if seen && !busy && !options.seed && !options.play { return }
         seen = true
     }
 }
