@@ -118,6 +118,10 @@ fn Engine.remove(mut e: Engine, t: u64, delete_files: bool) needs { std.sys.Fs, 
 /// Stops talking to peers and tells the trackers.
 fn Engine.leave(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     e.close_peers_of(e.torrents[t].id)
+    // We hung up, not they: whoever worked can be called again as soon as the torrent goes on.
+    for i in 0..e.torrents[t].candidates.len() {
+        if e.torrents[t].candidates[i].fails == 0 { e.torrents[t].candidates[i].next = 0 }
+    }
     e.torrents[t].store.close()
     // The speeds are averages, and would take seconds to run down.
     e.torrents[t].down = bloodrent.peer.Rate.new()

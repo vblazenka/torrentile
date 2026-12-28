@@ -32,6 +32,8 @@ for shot in overview peers paused resumed question removed; do
 done
 wait $app; code=$?
 [ $code = 0 ] && echo "ok   the window closed by itself" || { echo "FAIL exit code $code"; failed=1; }
+[ "$(grep -c '^connected' $w/seed.log)" -ge 2 ] \
+  && echo "ok   resuming connects to the peer again" || { echo "FAIL no new connection after resuming"; failed=1; }
 [ $had = yes ] && [ ! -e $w/dl/single.bin ] && [ -z "$(ls $w/state/*.resume 2>/dev/null)" ] \
   && echo "ok   the files and the saved state are deleted" || { echo "FAIL files: before $had, after $(ls -A $w/dl $w/state | tr '\n' ' ')"; failed=1; }
 echo "screenshots: $w/*.png"

@@ -207,3 +207,28 @@ test "pausing stops a check, resuming goes on with it, and a paused torrent can 
         a.shut_down()
     }
 }
+
+test "a resumed torrent goes back to its peers at once" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let data = std.rand.stream_bytes(10, 3_000_000)
+        plant(data, 32768, 100_000)?
+        let a = open_engine("a", 1)?
+        let b = open_engine("b", 2)?
+        a.handle(.Add { what: "/t.torrent", dir: "/seed" })
+        while status_of(a) == .Checking { a.step(0) }
+        b.handle(.Add { what: "/t.torrent", dir: "/dl" })
+        b.torrents[0].add_candidate(std.sys.SocketAddr.localhost(a.port))
+        while b.torrents[0].picker.have.count() < 5 {
+            a.step(5_000_000)
+            b.step(5_000_000)
+        }
+        let id = b.torrents[0].id
+        b.handle(.Pause(id))
+        assert status_of(b) == .Paused && !b.torrents[0].picker.have.is_full()
+        b.handle(.Resume(id))
+        run_until_seeding(mut a, mut b, 10)
+        assert status_of(b) == .Seeding
+        a.shut_down()
+        b.shut_down()
+    }
+}
