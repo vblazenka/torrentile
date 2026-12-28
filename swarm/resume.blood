@@ -1,0 +1,192 @@
+/// What is remembered between runs: one bencoded file per torrent, and the DHT's contacts.
+namespace bloodrent.resume
+
+/// Everything needed to carry on with a torrent.
+pub struct Record {
+    pub source: bloodrent.meta.Source
+    /// The download folder.
+    pub dir: str
+    pub paused: bool = false
+    pub uploaded: u64 = 0
+    pub downloaded: u64 = 0
+    /// Orders the list: torrents added later have a larger number.
+    pub added: u64 = 0
+    /// The pieces that were verified, as `Bitfield.bytes`. Empty when the description isn't known.
+    pub have: Vec<u8> = []
+    /// The files as they were when `have` was true, one stamp each. If they differ now, `have` can't
+    /// be trusted and the files must be checked again.
+    pub stamps: Vec<bloodrent.store.Stamp> = []
+}
+
+/// Not a record this program wrote, or a damaged one.
+@derive(Copy, Eq, Show)
+pub struct Error {}
+
+const SUFFIX: str = ".resume"
+const NODES_FILE: str = "dht.nodes"
+const FOLDER_FILE: str = "download-folder"
+
+pub fn encode(r: Record) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('d')
+    put_int(mut out, "added", r.added)
+    put_str(mut out, "dir", r.dir)
+    put_int(mut out, "downloaded", r.downloaded)
+    bloodrent.bencode.push_str(mut out, "hash")
+    bloodrent.bencode.push_bytes(mut out, r.source.hash.bytes)
+    bloodrent.bencode.push_str(mut out, "have")
+    bloodrent.bencode.push_bytes(mut out, r.have)
+    bloodrent.bencode.push_str(mut out, "info")
+    bloodrent.bencode.push_bytes(mut out, r.source.info_bytes)
+    put_str(mut out, "name", r.source.name)
+    put_int(mut out, "paused", if r.paused { 1 } else { 0 })
+    bloodrent.bencode.push_str(mut out, "peers")
+    put_addrs(mut out, r.source.peers)
+    bloodrent.bencode.push_str(mut out, "stamps")
+    out.push_byte('l')
+    for s in r.stamps {
+        out.push_byte('l')
+        bloodrent.bencode.push_int(mut out, clamped(s.len))
+        bloodrent.bencode.push_int(mut out, s.modified)
+        out.push_byte('e')
+    }
+    out.push_byte('e')
+    bloodrent.bencode.push_str(mut out, "trackers")
+    out.push_byte('l')
+    for t in r.source.trackers { bloodrent.bencode.push_str(mut out, t) }
+    out.push_byte('e')
+    put_int(mut out, "uploaded", r.uploaded)
+    out.push_byte('e')
+    out.into_vec()
+}
+
+priv fn put_int(mut out: std.bytes.Bytes, key: str, n: u64) {
+    bloodrent.bencode.push_str(mut out, key)
+    bloodrent.bencode.push_int(mut out, clamped(n))
+}
+
+priv fn put_str(mut out: std.bytes.Bytes, key: str, s: str) {
+    bloodrent.bencode.push_str(mut out, key)
+    bloodrent.bencode.push_str(mut out, s)
+}
+
+/// Bencode integers here are signed.
+priv fn clamped(n: u64) -> i64 { std.num.min(n, std.i64.MAX.to_u64()).to_i64() }
+
+priv fn put_addrs(mut out: std.bytes.Bytes, addrs: Vec<std.sys.SocketAddr>) {
+    out.push_byte('l')
+    for a in addrs { bloodrent.bencode.push_str(mut out, a.text()) }
+    out.push_byte('e')
+}
+
+/// The addresses in a list of texts. Entries that aren't addresses are skipped.
+priv fn read_addrs(v: bloodrent.bencode.Value) -> Vec<std.sys.SocketAddr> {
+    let out: Vec<std.sys.SocketAddr> = []
+    if v.items() is .Some(list) {
+        for i in 0..list.len() {
+            if (try std.sys.SocketAddr.parse(list[i].text() ?? "")).ok() is .Some(a) { out.push(a) }
+        }
+    }
+    out
+}
+
+/// Reads what `encode` wrote. An info section that doesn't match the hash is refused.
+pub fn decode(bytes: [u8]) -> Record fails { Error } {
+    let v = bloodrent.bencode.decode(bytes) catch { _ => fail Error {} }
+    let hash_bytes = v.get_bytes("hash") ?? fail Error {}
+    let hash = bloodrent.meta.InfoHash.from_slice(hash_bytes) ?? fail Error {}
+    let info = v.get_bytes("info") ?? fail Error {}
+    if !info.is_empty() && bloodrent.meta.InfoHash.of(info) != hash { fail Error {} }
+    let dir = v.get_text("dir") ?? ""
+    if dir.is_empty() { fail Error {} }
+    let trackers: Vec<str> = []
+    if v.get("trackers") is .Some(listed) && listed.items() is .Some(list) {
+        for i in 0..list.len() {
+            if list[i].text() is .Some(url) { trackers.push(url) }
+        }
+    }
+    let stamps: Vec<bloodrent.store.Stamp> = []
+    if v.get("stamps") is .Some(listed) && listed.items() is .Some(list) {
+        for i in 0..list.len() {
+            let pair = list[i].items() ?? fail Error {}
+            if pair.len() != 2 { fail Error {} }
+            let len = pair[0].int() ?? fail Error {}
+            let modified = pair[1].int() ?? fail Error {}
+            if len < 0 { fail Error {} }
+            stamps.push(bloodrent.store.Stamp { len: len.to_u64(), modified })
+        }
+    }
+    let peers = if v.get("peers") is .Some(p) { read_addrs(p) } else { [] }
+    Record {
+        source: bloodrent.meta.Source {
+            hash, name: v.get_text("name") ?? hash.hex(), trackers: move trackers, info_bytes: move info, peers: move peers
+        }
+        dir: move dir
+        paused: v.get_u64("paused") == .Some(1)
+        uploaded: v.get_u64("uploaded") ?? 0
+        downloaded: v.get_u64("downloaded") ?? 0
+        added: v.get_u64("added") ?? 0
+        have: v.get_bytes("have") ?? []
+        stamps: move stamps
+    }
+}
+
+priv fn file_of(state_dir: str, hash: bloodrent.meta.InfoHash) -> str {
+    std.path.join(state_dir, "${hash.hex()}$SUFFIX")
+}
+
+/// Writes the torrent's file in `state_dir`. After a crash the file is either the old or the new one.
+pub fn save(state_dir: str, r: Record) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(state_dir)?
+    std.sys.Fs.write(file_of(state_dir, r.source.hash), encode(r))?
+}
+
+/// Every torrent in `state_dir`, the first added first. Files that can't be read are skipped and stay
+/// where they are.
+pub fn load_all(state_dir: str) -> Vec<Record> needs { std.sys.Fs } {
+    let out: Vec<Record> = []
+    let entries = std.sys.Fs.list(state_dir) ?? []
+    for e in entries {
+        if !e.name.ends_with(SUFFIX) { continue }
+        let bytes = std.sys.Fs.read(std.path.join(state_dir, e.name)) ?? []
+        if (try decode(bytes)).ok() is .Some(r) { out.push(move r) }
+    }
+    out.sort_by({ a, b => a.added.cmp(b.added) })
+    out
+}
+
+/// Deletes the torrent's file, if there is one.
+pub fn forget(state_dir: str, hash: bloodrent.meta.InfoHash) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = file_of(state_dir, hash)
+    if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+}
+
+/// Remembers DHT contacts, replacing the ones saved before.
+pub fn save_nodes(state_dir: str, nodes: Vec<std.sys.SocketAddr>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    put_addrs(mut out, nodes)
+    std.sys.Fs.make_dir_all(state_dir)?
+    std.sys.Fs.write(std.path.join(state_dir, NODES_FILE), out.into_vec())?
+}
+
+/// The saved DHT contacts, or none when there is no readable file.
+pub fn load_nodes(state_dir: str) -> Vec<std.sys.SocketAddr> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(std.path.join(state_dir, NODES_FILE)) ?? []
+    match (try bloodrent.bencode.decode(bytes)).ok() {
+        .Some(v) => read_addrs(v)
+        .None => []
+    }
+}
+
+/// Remembers where the user wants new downloads.
+pub fn save_folder(state_dir: str, folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(state_dir)?
+    std.sys.Fs.write(std.path.join(state_dir, FOLDER_FILE), std.bytes.of_str(folder))?
+}
+
+/// The folder saved last, unless there is none or it is gone.
+pub fn load_folder(state_dir: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(std.path.join(state_dir, FOLDER_FILE)) ?? return .None
+    let folder = std.text.from_utf8_lossy(bytes)
+    if !folder.is_empty() && (std.sys.Fs.exists(folder) ?? false) { .Some(folder) } else { .None }
+}

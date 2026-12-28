@@ -1,0 +1,320 @@
+namespace bloodrent.dht
+
+/// A DHT node that answers as BEP 5 says, knowing only the neighbours a real one would.
+struct Remote {
+    id: [u8; 20]
+    addr: std.sys.SocketAddr
+    knows: Vec<u64>
+    alive: bool
+    /// The port the node under test announced, 0 when it didn't.
+    announced: u16
+    asked: u64
+}
+
+struct World {
+    remotes: Vec<Remote>
+    hash: bloodrent.meta.InfoHash
+    now: u64
+}
+
+fn remote_addr(i: u64) -> std.sys.SocketAddr {
+    std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x05000001 + i.to_u32() * 256), 7000 + i.to_u16())
+}
+
+fn world(n: u64) -> World {
+    let remotes: Vec<Remote> = []
+    for i in 0..n {
+        let name = "remote $i"
+        remotes.push(Remote { id: bloodrent.meta.InfoHash.of(name).bytes, addr: remote_addr(i), knows: [], alive: true, announced: 0, asked: 0 })
+    }
+    // As in a real routing table: up to 8 nodes for each length of shared prefix.
+    for i in 0..n {
+        let held: Vec<u64> = Vec.filled<u64>(160, 0)
+        for j in 0..n {
+            if i == j { continue }
+            let b = shared_bits(remotes[i].id, remotes[j].id)
+            if held[b] < 8 {
+                held[b] += 1
+                remotes[i].knows.push(j)
+            }
+        }
+    }
+    World { remotes: move remotes, hash: bloodrent.meta.InfoHash.of(b"the torrent"), now: 1 }
+}
+
+/// The indexes of the `count` remotes closest to `target` among `from`.
+fn closest(w: World, from: Vec<u64>, target: [u8; 20], count: u64) -> Vec<u64> {
+    let sorted = from.clone()
+    sorted.sort_by({ a, b => if closer(w.remotes[a].id, w.remotes[b].id, target) { .Less } else { .Greater } })
+    sorted.truncate(count)
+    sorted
+}
+
+fn everyone(w: World) -> Vec<u64> { Vec.from_fn(w.remotes.len(), { i => i }) }
+
+fn is_holder(w: World, i: u64) -> bool { closest(w, everyone(w), w.hash.bytes, 8).contains(i) }
+
+/// Remote `i`'s answer to `query`. The 8 nodes closest to the torrent know its peers 9.9.9.1 and .2.
+fn answer(mut w: World, i: u64, query: [u8]) -> std.bytes.Bytes fails { bloodrent.bencode.Error } {
+    let q = bloodrent.bencode.decode(query)?
+    assert q.get_text("y") == .Some("q") && q.get_u64("ro") == .Some(1)
+    let .Some(args) = q.get("a") else { fail .Truncated }
+    let name = q.get_text("q") ?? ""
+    let token = "token $i"
+    let out = std.bytes.Bytes.new()
+    out.push_str("d1:rd2:id")
+    bloodrent.bencode.push_bytes(mut out, w.remotes[i].id)
+    if name == "announce_peer" {
+        assert args.get_text("token") == .Some(token) && args.get_bytes("info_hash") == .Some(w.hash.bytes[..].to_vec())
+        w.remotes[i].announced = (args.get_u64("port") ?? 0).to_u16()
+    } else {
+        let wanted = args.get_bytes(if name == "get_peers" { "info_hash" } else { "target" }) ?? []
+        let .Some(target) = bloodrent.meta.InfoHash.from_slice(wanted) else { fail .Truncated }
+        let nodes = std.bytes.Bytes.new()
+        for j in closest(w, w.remotes[i].knows, target.bytes, 8) {
+            nodes.push_bytes(w.remotes[j].id)
+            nodes.push_u32_be(0x05000001 + j.to_u32() * 256)
+            nodes.push_u16_be(7000 + j.to_u16())
+        }
+        out.push_str("5:nodes")
+        bloodrent.bencode.push_bytes(mut out, nodes)
+        if name == "get_peers" {
+            out.push_str("5:token")
+            bloodrent.bencode.push_str(mut out, token)
+            if is_holder(w, i) { out.push_str("6:valuesl6:\x09\x09\x09\x01\x1b\x596:\x09\x09\x09\x02\x1b\x59e") }
+        }
+    }
+    out.push_str("e1:t")
+    bloodrent.bencode.push_bytes(mut out, q.get_bytes("t") ?? [])
+    out.push_str("1:y1:re")
+    out
+}
+
+/// Runs the network for `seconds` in steps of 100 ms.
+fn run(mut w: World, mut d: Dht, seconds: u64) fails { bloodrent.bencode.Error } {
+    for _ in 0..seconds * 10 {
+        let mail = std.mem.take(mut d.outbox)
+        for m in 0..mail.len() {
+            let to = mail[m].to
+            for i in 0..w.remotes.len() {
+                if w.remotes[i].addr != to { continue }
+                w.remotes[i].asked += 1
+                if !w.remotes[i].alive { continue }
+                let reply = answer(mut w, i, mail[m].bytes)?
+                d.receive(to, reply, w.now)
+            }
+        }
+        w.now += SECOND / 10
+        d.tick(w.now)
+    }
+}
+
+test "queries are bencoded as BEP 5 and BEP 43 show them" {
+    let id: [u8; 20] = b"abcdefghij0123456789"
+    let hash: [u8; 20] = b"mnopqrstuvwxyz123456"
+    let tx: u32 = 0x61616161
+    assert std.text.from_utf8_lossy(find_node(tx, id, hash)) == "d1:ad2:id20:abcdefghij01234567896:target20:mnopqrstuvwxyz123456e1:q9:find_node2:roi1e1:t4:aaaa1:y1:qe"
+    assert std.text.from_utf8_lossy(get_peers(tx, id, hash)) == "d1:ad2:id20:abcdefghij01234567899:info_hash20:mnopqrstuvwxyz123456e1:q9:get_peers2:roi1e1:t4:aaaa1:y1:qe"
+    assert std.text.from_utf8_lossy(announce_peer(tx, id, hash, 6881, b"tok")) == "d1:ad2:id20:abcdefghij01234567899:info_hash20:mnopqrstuvwxyz1234564:porti6881e5:token3:toke1:q13:announce_peer2:roi1e1:t4:aaaa1:y1:qe"
+}
+
+test "a lookup from one contact reaches the closest nodes, finds each peer once and announces" {
+    let w = world(60)
+    let d = Dht.new(7)
+    d.add_contact(w.remotes[0].addr)
+    d.search(w.hash, .Some(6881), w.now)
+    run(mut w, mut d, 5)?
+    assert d.found.len() == 2
+    assert d.found[0].hash == w.hash && d.found[0].addr.text() == "9.9.9.1:7001"
+    assert d.found[1].addr.text() == "9.9.9.2:7001"
+    assert d.node_count() >= 16 && d.contacts().len() >= 16
+    for i in 0..60u64 {
+        assert w.remotes[i].announced == (if is_holder(w, i) { 6881 } else { 0 })
+    }
+}
+
+test "without a port nothing is announced" {
+    let w = world(30)
+    let d = Dht.new(8)
+    d.add_contact(w.remotes[3].addr)
+    d.search(w.hash, .None, w.now)
+    run(mut w, mut d, 5)?
+    assert d.found.len() == 2
+    for i in 0..30u64 { assert w.remotes[i].announced == 0 }
+}
+
+test "a third of the nodes being dead only slows the lookup down" {
+    let w = world(60)
+    for i in 0..60u64 { w.remotes[i].alive = i % 3 != 1 || is_holder(w, i) }
+    let d = Dht.new(9)
+    d.add_contact(w.remotes[0].addr)
+    d.search(w.hash, .None, w.now)
+    run(mut w, mut d, 30)?
+    assert d.found.len() == 2
+}
+
+test "searches repeat until they are forgotten" {
+    let w = world(30)
+    let d = Dht.new(10)
+    d.add_contact(w.remotes[0].addr)
+    d.search(w.hash, .None, w.now)
+    run(mut w, mut d, 5)?
+    d.found.clear()
+    run(mut w, mut d, 11 * 60)?
+    assert d.found.len() == 2
+    d.found.clear()
+    d.forget(w.hash)
+    run(mut w, mut d, 11 * 60)?
+    assert d.found.is_empty()
+}
+
+test "contacts that don't answer are asked again, and the node recovers when they come back" {
+    let w = world(20)
+    for i in 0..20u64 { w.remotes[i].alive = false }
+    let d = Dht.new(11)
+    d.add_contact(w.remotes[0].addr)
+    d.search(w.hash, .None, w.now)
+    run(mut w, mut d, 60)?
+    assert d.node_count() == 0 && d.queries.is_empty()
+    assert w.remotes[0].asked >= 2 && w.remotes[0].asked <= 4
+    for i in 0..20u64 { w.remotes[i].alive = true }
+    run(mut w, mut d, 120)?
+    assert d.found.len() == 2 && d.node_count() > 4
+}
+
+test "nodes that fall silent leave the table" {
+    let w = world(20)
+    let d = Dht.new(12)
+    d.add_contact(w.remotes[0].addr)
+    run(mut w, mut d, 5)?
+    assert d.node_count() > 4
+    for i in 0..20u64 { w.remotes[i].alive = false }
+    run(mut w, mut d, 40 * 60)?
+    assert d.node_count() == 0 && d.contacts().is_empty()
+}
+
+/// A node with one query under way, and the bytes of that query's transaction id.
+fn asking(addr: std.sys.SocketAddr) -> (Dht, u32) {
+    let d = Dht.new(13)
+    d.add_contact(addr)
+    d.tick(1)
+    let tx = d.queries[0].tx
+    (d, tx)
+}
+
+fn reply_with(tx: u32, body: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("d1:rd2:id20:abcdefghij0123456789${body}e1:t4:")
+    out.push_u32_be(tx)
+    out.push_str("1:y1:re")
+    out
+}
+
+test "only the node that was asked can answer, and only once" {
+    let (d, tx) = asking(remote_addr(1))
+    d.receive(remote_addr(2), reply_with(tx, ""), 2)
+    d.receive(remote_addr(1), reply_with(tx.wrapping_add(1), ""), 2)
+    assert d.node_count() == 0 && d.queries.len() == 1
+    d.receive(remote_addr(1), reply_with(tx, ""), 2)
+    assert d.node_count() == 1
+    let before = d.queries.len()
+    d.receive(remote_addr(1), reply_with(tx, ""), 3)
+    assert d.queries.len() == before
+}
+
+test "broken datagrams and strangers' queries change nothing" {
+    let (d, tx) = asking(remote_addr(1))
+    let good = reply_with(tx, "5:nodes3:abc")
+    let sent = d.outbox.len()
+    for n in 0..good.len() { d.receive(remote_addr(1), good.view_of()[..n], 2) }
+    for bad in ["", "d", "le", "i1e", "de", "d1:t4:aaaae", "d1:ti5e1:y1:re", "d1:ad2:id20:abcdefghij0123456789e1:q4:ping1:t4:aaaa1:y1:qe"] {
+        d.receive(remote_addr(1), bad, 2)
+    }
+    assert d.node_count() == 0 && d.queries.len() == 1 && d.outbox.len() == sent
+}
+
+test "answers with wrong types or sizes are survived" (seed: u64, mut t: std.Tape) {
+    let (d, tx) = asking(remote_addr(1))
+    let bodies = ["", "5:nodesi1e", "5:nodes25:aaaaaaaaaaaaaaaaaaaaaaaaa", "5:tokenli1ee6:valuesi3e", "6:valuesl1:ai1ele18:aaaaaaaaaaaaaaaaaae", "5:nodes26:zzzzzzzzzzzzzzzzzzzz\x7f\x00\x00\x01\x00\x01"]
+    d.search(bloodrent.meta.InfoHash.of(b"x"), .Some(1), 2)
+    d.receive(remote_addr(1), reply_with(tx, ""), 2)
+    for step in 0..20u64 {
+        if d.queries.is_empty() { break }
+        let to = d.queries[0].to
+        let next = d.queries[0].tx
+        let datagram = reply_with(next, bodies[t.pick(bodies.len())])
+        // Often flip a byte too, anywhere in it.
+        let at = t.pick(datagram.len())
+        let flip = t.pick(256).to_u8()
+        let damaged = datagram.view_of().to_vec()
+        damaged[at] ^= flip
+        d.receive(to, damaged, 3 + step)
+    }
+    // 127.0.0.1 must never be asked.
+    for m in 0..d.outbox.len() { assert d.outbox[m].to == remote_addr(1) }
+}
+
+test "private addresses named by strangers are not used" {
+    for text in ["10.0.0.1:1", "127.0.0.1:1", "192.168.1.1:1", "172.20.0.1:1", "169.254.1.1:1", "100.64.0.1:1", "224.0.0.1:1", "0.0.0.0:1", "[2001:db8::1]:1"] {
+        assert !is_public(std.sys.SocketAddr.parse(text)?)
+    }
+    for text in ["8.8.8.8:53", "172.32.0.1:1", "100.128.0.1:1", "192.169.0.1:1"] { assert is_public(std.sys.SocketAddr.parse(text)?) }
+}
+
+test "a flood of answers, contacts and searches stays within the limits" {
+    let d = Dht.new(14)
+    for i in 0..500u64 { d.add_contact(remote_addr(i)) }
+    assert d.contacts.len() == MAX_CONTACTS
+    for i in 0..1200u64 {
+        let name = "torrent $i"
+        d.search(bloodrent.meta.InfoHash.of(name), .None, 1)
+    }
+    assert d.lookups.len() == MAX_SEARCHES + 1
+    let most_asked: u64 = 0
+    let most_peers: u64 = 0
+    // Every query is answered at once with 16 new nodes and 200 peers, for as long as we keep asking.
+    let made: u64 = 0
+    for round in 0..3000u64 {
+        d.outbox.clear()
+        d.found.clear()
+        if d.queries.is_empty() { break }
+        let to = d.queries[0].to
+        let nodes = std.bytes.Bytes.new()
+        let values = std.bytes.Bytes.new()
+        for _ in 0..16u64 {
+            made += 1
+            let name = "node $made"
+            nodes.push_bytes(bloodrent.meta.InfoHash.of(name).bytes)
+            nodes.push_u32_be(0x0b000000 + made.to_u32())
+            nodes.push_u16_be(1)
+        }
+        for k in 0..200u64 {
+            values.push_str("6:")
+            values.push_u32_be(0x0c000000 + (round * 200 + k).to_u32())
+            values.push_u16_be(1)
+        }
+        // Our own nodes answer under the ids they were given; contacts can have any.
+        let .V4 { ip, .. } = to else { break }
+        let name = if ip.bits() > 0x0b000000 { "node ${ip.bits() - 0x0b000000}" } else { "contact ${ip.bits()}" }
+        let out = std.bytes.Bytes.new()
+        out.push_str("d1:rd2:id")
+        bloodrent.bencode.push_bytes(mut out, bloodrent.meta.InfoHash.of(name).bytes)
+        out.push_str("5:nodes")
+        bloodrent.bencode.push_bytes(mut out, nodes)
+        out.push_str("6:valuesl")
+        out.push_bytes(values)
+        out.push_str("ee1:t4:")
+        out.push_u32_be(d.queries[0].tx)
+        out.push_str("1:y1:re")
+        d.receive(to, out, 1 + round)
+        assert d.queries.len() <= MAX_QUERIES && d.found.len() <= MAX_REPLY_PEERS && d.node_count() <= 160 * K
+        for i in 0..d.lookups.len() {
+            assert d.lookups[i].candidates.len() <= MAX_CANDIDATES && d.lookups[i].asked <= MAX_ASKED && d.lookups[i].peers.len() <= MAX_SEARCH_PEERS
+            most_asked = std.num.max(most_asked, d.lookups[i].asked)
+            most_peers = std.num.max(most_peers, d.lookups[i].peers.len())
+        }
+    }
+    // The flood was big enough to reach the limits.
+    std.test.assert_eq("peers", most_peers, MAX_SEARCH_PEERS)
+    assert most_asked > K
+}

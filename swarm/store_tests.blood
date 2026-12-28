@@ -1,0 +1,68 @@
+namespace bloodrent.store
+
+priv fn album() -> bloodrent.meta.Info {
+    bloodrent.meta.Info {
+        name: "album", piece_len: 8, hashes: [], total: 18, private_only: false
+        files: [
+            bloodrent.meta.File { path: "album/a.txt", offset: 0, len: 5 }
+            bloodrent.meta.File { path: "album/empty", offset: 5, len: 0 }
+            bloodrent.meta.File { path: "album/.pad/3", offset: 5, len: 3, pad: true }
+            bloodrent.meta.File { path: "album/sub/b.txt", offset: 8, len: 10 }
+        ]
+    }
+}
+
+test "data that spans files is split between them and reads back" {
+    provide { std.sys.MemFs } {
+        let s = Store.new("/dl")
+        let info = album()
+        s.write(info, 0, b"hello\x00\x00\x00wor")?
+        s.write(info, 11, b"ld, bye")?
+        assert std.sys.Fs.read_text("/dl/album/a.txt")? == "hello"
+        assert std.sys.Fs.read_text("/dl/album/sub/b.txt")? == "world, bye"
+        assert !std.sys.Fs.exists("/dl/album/.pad/3")?
+        let back = std.bytes.Bytes.new()
+        s.read(info, 3, 9, mut back)?
+        assert std.text.from_utf8_lossy(back) == "lo\0\0\0worl"
+        s.close()
+    }
+}
+
+test "reading a file that is missing or short fails" {
+    provide { std.sys.MemFs } {
+        let s = Store.new("/dl")
+        let info = album()
+        let back = std.bytes.Bytes.new()
+        assert (try s.read(info, 0, 5, mut back)).is_err()
+        s.write(info, 0, b"he")?
+        assert (try s.read(info, 0, 5, mut back)).is_err()
+        s.close()
+    }
+}
+
+test "empty files are created" {
+    provide { std.sys.MemFs } {
+        let s = Store.new("/dl")
+        s.create_empty(album())?
+        assert std.sys.Fs.exists("/dl/album/empty")?
+        assert !std.sys.Fs.exists("/dl/album/a.txt")?
+        s.close()
+    }
+}
+
+test "deleting a torrent keeps files that are not its own" {
+    provide { std.sys.MemFs } {
+        let s = Store.new("/dl")
+        let info = album()
+        s.write(info, 0, b"hello\x00\x00\x00world, bye")?
+        std.sys.write_text("/dl/album/notes.txt", "mine")?
+        s.delete(info)?
+        assert !std.sys.Fs.exists("/dl/album/a.txt")?
+        assert !std.sys.Fs.exists("/dl/album/sub")?
+        assert std.sys.Fs.read_text("/dl/album/notes.txt")? == "mine"
+        std.sys.Fs.remove("/dl/album/notes.txt")?
+        s.delete(info)?
+        assert !std.sys.Fs.exists("/dl/album")?
+        assert std.sys.Fs.exists("/dl")?
+    }
+}

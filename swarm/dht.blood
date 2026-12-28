@@ -1,0 +1,587 @@
+/// The mainline DHT (BEP 5): finds the peers of a torrent without a tracker.
+///
+/// Only asks and never answers, and says so in every query (BEP 43), so that other nodes don't rely
+/// on it. It has no socket and no clock: the caller sends what is in `outbox`, passes in what
+/// arrives, and calls `tick` a few times a second. `now` is monotonic nanoseconds throughout.
+namespace bloodrent.dht
+
+/// A datagram to send.
+pub struct Datagram {
+    pub to: std.sys.SocketAddr
+    pub bytes: std.bytes.Bytes
+}
+
+/// A peer that says it has the torrent `hash`.
+@derive(Copy, Eq)
+pub struct Found {
+    pub hash: bloodrent.meta.InfoHash
+    pub addr: std.sys.SocketAddr
+}
+
+priv const SECOND: u64 = 1_000_000_000
+/// How many nodes closest to a hash store its peers, and how many a bucket holds.
+priv const K: u64 = 8
+/// How many queries a lookup keeps in flight. One that is `LATE` no longer counts.
+priv const ALPHA: u64 = 4
+priv const LATE: u64 = 1 * SECOND
+priv const TIMEOUT: u64 = 5 * SECOND
+/// How long a node stays good without a word from it.
+priv const STALE: u64 = 15 * 60 * SECOND
+priv const REFRESH: u64 = 10 * 60 * SECOND
+/// Give up on a node after this many unanswered queries.
+priv const MAX_FAILS: u64 = 3
+
+// Everything below keeps strangers from making us use much memory or traffic.
+priv const MAX_DATAGRAM: u64 = 4096
+priv const MAX_QUERIES: u64 = 128
+priv const MAX_CONTACTS: u64 = 64
+priv const MAX_SAVED: u64 = 40
+priv const MAX_SEARCHES: u64 = 1000
+priv const MAX_RUNNING: u64 = 8
+priv const MAX_CANDIDATES: u64 = 64
+priv const MAX_ASKED: u64 = 150
+priv const MAX_REPLY_NODES: u64 = 16
+priv const MAX_REPLY_PEERS: u64 = 200
+priv const MAX_SEARCH_PEERS: u64 = 1000
+priv const MAX_FOUND: u64 = 5000
+priv const MAX_TOKEN: u64 = 128
+
+priv struct Node {
+    id: [u8; 20]
+    addr: std.sys.SocketAddr
+    heard: u64
+    /// Queries in a row it left unanswered.
+    fails: u64
+}
+
+/// An address given by the caller, whose id we don't know.
+@derive(Copy)
+priv struct Contact {
+    addr: std.sys.SocketAddr
+    tries: u64
+    answered: bool
+    next: u64
+}
+
+@derive(Copy, Eq)
+priv enum Purpose {
+    /// Checks that a node is there, and learns its id and neighbours.
+    Probe
+    /// Part of the lookup with this serial number.
+    Step(u64)
+    Announce
+}
+
+@derive(Copy)
+priv struct Query {
+    tx: u32
+    to: std.sys.SocketAddr
+    sent: u64
+    purpose: Purpose
+}
+
+@derive(Copy, Eq)
+priv enum Progress { Waiting, Asked, Answered, Failed }
+
+priv struct Candidate {
+    id: [u8; 20]
+    addr: std.sys.SocketAddr
+    progress: Progress
+    asked: u64
+    token: Vec<u8>
+}
+
+/// A walk towards the nodes whose ids are closest to `target`.
+priv struct Lookup {
+    /// Changes at every start, so that replies to an earlier walk don't count.
+    serial: u64
+    target: [u8; 20]
+    /// Asks for peers of `target`. Otherwise it asks for nodes, to fill the routing table.
+    for_peers: bool
+    /// Announces that we accept connections on this port.
+    port: Option<u16>
+    running: bool
+    /// When to start (again).
+    next: u64
+    /// Walks in a row that found nobody.
+    misses: u64
+    /// Closest to the target first.
+    candidates: Vec<Candidate>
+    asked: u64
+    peers: Vec<std.sys.SocketAddr>
+}
+
+pub struct Dht {
+    pub outbox: Vec<Datagram>
+    pub found: Vec<Found>
+    priv id: [u8; 20]
+    priv random: std.rand.Rng
+    priv serials: u64
+    /// Nodes that answered, by how many leading bits their ids share with ours.
+    priv buckets: Vec<Vec<Node>>
+    priv contacts: Vec<Contact>
+    priv queries: Vec<Query>
+    /// The first fills the routing table; the others are searches for peers.
+    priv lookups: Vec<Lookup>
+}
+
+/// A node whose id and transaction ids come from `seed`, which must be random and secret.
+pub fn Dht.new(seed: u64) -> Dht {
+    let material = std.bytes.Bytes.new()
+    material.push_str("dht node id")
+    material.push_u64_be(seed)
+    let id = bloodrent.meta.InfoHash.of(material).bytes
+    Dht {
+        outbox: [], found: [], id, random: std.rand.seeded(seed), serials: 0
+        buckets: Vec.from_fn(160, { _ => Vec.new<Node>() })
+        contacts: [], queries: [], lookups: [idle_lookup(id, false, .None, 0)]
+    }
+}
+
+priv fn idle_lookup(target: [u8; 20], for_peers: bool, port: Option<u16>, next: u64) -> Lookup {
+    Lookup { serial: 0, target, for_peers, port, running: false, next, misses: 0, candidates: [], asked: 0, peers: [] }
+}
+
+/// Adds a node whose id isn't known: a bootstrap host, one saved from the last run, or one a peer
+/// named. Add bootstrap hosts first, since only so many are kept.
+pub fn Dht.add_contact(mut d: Dht, addr: std.sys.SocketAddr) {
+    if !(addr is .V4 { .. }) || addr.port() == 0 { return }
+    if d.contacts.find_index({ c => c.addr == addr }) is .Some(_) { return }
+    let fresh = Contact { addr, tries: 0, answered: false, next: 0 }
+    if d.contacts.len() < MAX_CONTACTS {
+        d.contacts.push(fresh)
+    } else if d.contacts.find_index({ c => c.tries > 0 && !c.answered }) is .Some(i) {
+        d.contacts[i] = fresh
+    }
+}
+
+/// Looks for peers of `hash` now, and again from time to time until `forget`. Each walk reports a
+/// peer once in `found`. With `announce_port`, also tells the DHT that we have the torrent and accept
+/// connections there.
+pub fn Dht.search(mut d: Dht, hash: bloodrent.meta.InfoHash, announce_port: Option<u16>, now: u64) {
+    let fresh = idle_lookup(hash.bytes, true, announce_port, now)
+    if d.search_for(hash) is .Some(i) {
+        d.lookups[i] = fresh
+    } else if d.lookups.len() <= MAX_SEARCHES {
+        d.lookups.push(fresh)
+    }
+    d.advance(now)
+}
+
+/// Stops looking for peers of `hash`.
+pub fn Dht.forget(mut d: Dht, hash: bloodrent.meta.InfoHash) {
+    if d.search_for(hash) is .Some(i) { let _ = d.lookups.try_remove(i) }
+}
+
+priv fn Dht.search_for(d: Dht, hash: bloodrent.meta.InfoHash) -> Option<u64> {
+    for i in 1..d.lookups.len() {
+        if d.lookups[i].target == hash.bytes { return .Some(i) }
+    }
+    .None
+}
+
+/// How many nodes the routing table holds.
+pub fn Dht.node_count(d: Dht) -> u64 {
+    let n: u64 = 0
+    for b in 0..d.buckets.len() { n += d.buckets[b].len() }
+    n
+}
+
+/// Good nodes to add as contacts in the next run.
+pub fn Dht.contacts(d: Dht) -> Vec<std.sys.SocketAddr> {
+    let out: Vec<std.sys.SocketAddr> = []
+    for b in 0..d.buckets.len() {
+        for i in 0..d.buckets[b].len() {
+            if out.len() >= MAX_SAVED { return out }
+            if d.buckets[b][i].fails == 0 { out.push(d.buckets[b][i].addr) }
+        }
+    }
+    out
+}
+
+/// Handles a datagram that came from `from`. Anything but the answer to one of our queries, sent by
+/// the node we asked, is ignored.
+pub fn Dht.receive(mut d: Dht, from: std.sys.SocketAddr, datagram: [u8], now: u64) {
+    if datagram.len() > MAX_DATAGRAM || datagram.is_empty() || datagram[0] != 'd' { return }
+    let .Some(msg) = (try bloodrent.bencode.decode(datagram)).ok() else { return }
+    let tx = msg.get_bytes("t") ?? []
+    if tx.len() != 4 { return }
+    let number = std.bytes.load_u32_be(tx, 0)
+    let q = d.query_for(number, from) ?? return
+    let purpose = d.queries[q].purpose
+    if msg.get("r") is .Some(r) && bloodrent.meta.InfoHash.from_slice(r.get_bytes("id") ?? []) is .Some(id) {
+        let _ = d.queries.try_remove(q)
+        d.answered(from, id.bytes, now)
+        match purpose {
+            .Probe => d.offer_nodes(0, r)
+            .Step(serial) => d.step_answered(serial, from, id.bytes, r)
+            .Announce => {}
+        }
+    } else if msg.get("e") is .Some(_) {
+        let _ = d.queries.try_remove(q)
+        if purpose is .Step(serial) { d.step_failed(serial, from) }
+    }
+    d.advance(now)
+}
+
+priv fn Dht.query_for(d: Dht, tx: u32, from: std.sys.SocketAddr) -> Option<u64> {
+    for i in 0..d.queries.len() {
+        if d.queries[i].tx == tx && d.queries[i].to == from { return .Some(i) }
+    }
+    .None
+}
+
+/// Drops queries that got no answer, checks on silent nodes, and starts and continues lookups.
+pub fn Dht.tick(mut d: Dht, now: u64) {
+    let i: u64 = 0
+    while i < d.queries.len() {
+        if now < d.queries[i].sent + TIMEOUT {
+            i += 1
+            continue
+        }
+        let to = d.queries[i].to
+        let purpose = d.queries[i].purpose
+        let _ = d.queries.try_remove(i)
+        d.unanswered(to)
+        if purpose is .Step(serial) { d.step_failed(serial, to) }
+    }
+    if d.silent_node(now) is .Some(addr) { d.probe(addr, now) }
+    d.advance(now)
+}
+
+/// A node not heard from in a while that isn't being asked anything.
+priv fn Dht.silent_node(d: Dht, now: u64) -> Option<std.sys.SocketAddr> {
+    for b in 0..d.buckets.len() {
+        for i in 0..d.buckets[b].len() {
+            let addr = d.buckets[b][i].addr
+            if now >= d.buckets[b][i].heard + STALE && d.queries.find_index({ q => q.to == addr }) is .None { return .Some(addr) }
+        }
+    }
+    .None
+}
+
+/// Puts a node that answered into the routing table, if there is room for it.
+priv fn Dht.answered(mut d: Dht, addr: std.sys.SocketAddr, id: [u8; 20], now: u64) {
+    for i in 0..d.contacts.len() {
+        if d.contacts[i].addr == addr { d.contacts[i].answered = true }
+    }
+    if id == d.id { return }
+    // One node per host: otherwise a single machine could fill the table with invented ids.
+    for b in 0..d.buckets.len() {
+        for i in 0..d.buckets[b].len() {
+            if d.buckets[b][i].addr.ip() != addr.ip() { continue }
+            if d.buckets[b][i].id == id && d.buckets[b][i].addr == addr {
+                d.buckets[b][i].heard = now
+                d.buckets[b][i].fails = 0
+                return
+            }
+            if d.buckets[b][i].fails == 0 { return }
+            let _ = d.buckets[b].try_remove(i)
+            break
+        }
+    }
+    let node = Node { id, addr, heard: now, fails: 0 }
+    let b = shared_bits(d.id, id)
+    if d.buckets[b].len() < K {
+        d.buckets[b].push(node)
+        return
+    }
+    for i in 0..K {
+        if d.buckets[b][i].fails > 0 {
+            d.buckets[b][i] = node
+            return
+        }
+    }
+}
+
+priv fn Dht.unanswered(mut d: Dht, addr: std.sys.SocketAddr) {
+    for b in 0..d.buckets.len() {
+        for i in 0..d.buckets[b].len() {
+            if d.buckets[b][i].addr != addr { continue }
+            d.buckets[b][i].fails += 1
+            if d.buckets[b][i].fails >= MAX_FAILS { let _ = d.buckets[b].try_remove(i) }
+            return
+        }
+    }
+}
+
+/// How many leading bits two different ids share.
+priv fn shared_bits(a: [u8; 20], b: [u8; 20]) -> u64 {
+    for i in 0..160u64 {
+        let mask: u8 = 0x80 >> (i % 8).to_u8()
+        if (a[i / 8] ^ b[i / 8]) & mask != 0 { return i }
+    }
+    159
+}
+
+/// Whether `a` is closer to `target` than `b`, by the XOR metric.
+priv fn closer(a: [u8; 20], b: [u8; 20], target: [u8; 20]) -> bool {
+    for i in 0..20u64 {
+        let x = a[i] ^ target[i]
+        let y = b[i] ^ target[i]
+        if x != y { return x < y }
+    }
+    false
+}
+
+/// Whether a stranger may send us to `addr`. Addresses inside private networks would have us send
+/// datagrams to the user's own devices.
+priv fn is_public(addr: std.sys.SocketAddr) -> bool {
+    let .V4 { ip, port } = addr else { return false }
+    let o = ip.octets()
+    let reserved = o[0] == 0 || o[0] == 10 || o[0] == 127 || o[0] >= 224
+        || o[0] == 100 && o[1] >= 64 && o[1] < 128
+        || o[0] == 169 && o[1] == 254
+        || o[0] == 172 && o[1] >= 16 && o[1] < 32
+        || o[0] == 192 && o[1] == 168
+    port != 0 && !reserved
+}
+
+/// Sends what is due: probes of contacts, new lookups, and the next steps of running ones.
+priv fn Dht.advance(mut d: Dht, now: u64) {
+    d.probe_contacts(now)
+    let running: u64 = 0
+    for i in 1..d.lookups.len() {
+        if d.lookups[i].running { running += 1 }
+    }
+    let nodes = d.node_count()
+    for i in 0..d.lookups.len() {
+        if !d.lookups[i].running {
+            if now < d.lookups[i].next { continue }
+            // A search is worth starting once there are a few nodes, or no more are on their way.
+            let ready = if i == 0 { nodes > 0 } else { running < MAX_RUNNING && (nodes >= K || nodes > 0 && !d.lookups[0].running) }
+            if !ready { continue }
+            d.start(i)
+            if i > 0 { running += 1 }
+        }
+        d.step(i, now)
+    }
+}
+
+/// Asks each new contact once, and old ones again when the table is nearly empty, which is how the
+/// node recovers after the computer was offline.
+priv fn Dht.probe_contacts(mut d: Dht, now: u64) {
+    let short_of_nodes = d.node_count() < K
+    for i in 0..d.contacts.len() {
+        let due = d.contacts[i].tries == 0 || short_of_nodes && now >= d.contacts[i].next
+        if !due || !d.has_room() { continue }
+        d.contacts[i].next = now + (15 * SECOND << std.num.min(d.contacts[i].tries, 5))
+        d.contacts[i].tries += 1
+        let addr = d.contacts[i].addr
+        d.probe(addr, now)
+    }
+}
+
+priv fn Dht.probe(mut d: Dht, addr: std.sys.SocketAddr, now: u64) {
+    if !d.has_room() { return }
+    let tx = d.new_tx()
+    d.send(addr, now, .Probe, tx, find_node(tx, d.id, d.id))
+}
+
+priv fn Dht.new_tx(mut d: Dht) -> u32 { (d.random.next() >> 32).to_u32() }
+
+priv fn Dht.has_room(d: Dht) -> bool { d.queries.len() < MAX_QUERIES && d.outbox.len() < 2 * MAX_QUERIES }
+
+priv fn Dht.send(mut d: Dht, to: std.sys.SocketAddr, now: u64, purpose: Purpose, tx: u32, move bytes: std.bytes.Bytes) {
+    d.queries.push(Query { tx, to, sent: now, purpose })
+    d.outbox.push(Datagram { to, bytes: move bytes })
+}
+
+/// Begins walk `i` from the closest nodes we know.
+priv fn Dht.start(mut d: Dht, i: u64) {
+    d.serials += 1
+    d.lookups[i].serial = d.serials
+    d.lookups[i].running = true
+    d.lookups[i].asked = 0
+    d.lookups[i].candidates.clear()
+    d.lookups[i].peers.clear()
+    for b in 0..d.buckets.len() {
+        for k in 0..d.buckets[b].len() {
+            let id = d.buckets[b][k].id
+            let addr = d.buckets[b][k].addr
+            d.lookups[i].offer(id, addr)
+        }
+    }
+}
+
+/// Adds a node to ask, keeping the closest ones, and one per host.
+priv fn Lookup.offer(mut l: Lookup, id: [u8; 20], addr: std.sys.SocketAddr) {
+    let at = l.candidates.len()
+    for k in 0..l.candidates.len() {
+        if l.candidates[k].id == id || l.candidates[k].addr.ip() == addr.ip() { return }
+        if at == l.candidates.len() && closer(id, l.candidates[k].id, l.target) { at = k }
+    }
+    if at >= MAX_CANDIDATES { return }
+    l.candidates.insert(at, Candidate { id, addr, progress: .Waiting, asked: 0, token: [] }) ?? ()
+    l.candidates.truncate(MAX_CANDIDATES)
+}
+
+/// Offers the nodes in a reply to walk `i`.
+priv fn Dht.offer_nodes(mut d: Dht, i: u64, reply: bloodrent.bencode.Value) {
+    if !d.lookups[i].running { return }
+    let compact = reply.get_bytes("nodes") ?? []
+    for k in 0..std.num.min(compact.len() / 26, MAX_REPLY_NODES) {
+        let at = k * 26
+        let id = bloodrent.meta.InfoHash.from_slice(compact.view_of()[at..at + 20]) ?? continue
+        let addrs: Vec<std.sys.SocketAddr> = []
+        bloodrent.wire.read_compact(compact.view_of()[at + 20..at + 26], false, mut addrs)
+        if addrs.len() == 1 && is_public(addrs[0]) && id.bytes != d.id {
+            let addr = addrs[0]
+            d.lookups[i].offer(id.bytes, addr)
+        }
+    }
+}
+
+/// The walk with this serial number, and the place in it of the node at `addr`.
+priv fn Dht.place(d: Dht, serial: u64, addr: std.sys.SocketAddr) -> Option<(u64, u64)> {
+    for i in 0..d.lookups.len() {
+        if !d.lookups[i].running || d.lookups[i].serial != serial { continue }
+        for k in 0..d.lookups[i].candidates.len() {
+            if d.lookups[i].candidates[k].addr == addr { return .Some((i, k)) }
+        }
+    }
+    .None
+}
+
+priv fn Dht.step_failed(mut d: Dht, serial: u64, addr: std.sys.SocketAddr) {
+    if d.place(serial, addr) is .Some((i, k)) { d.lookups[i].candidates[k].progress = .Failed }
+}
+
+priv fn Dht.step_answered(mut d: Dht, serial: u64, addr: std.sys.SocketAddr, id: [u8; 20], reply: bloodrent.bencode.Value) {
+    let (i, k) = d.place(serial, addr) ?? return
+    if d.lookups[i].candidates[k].id != id {
+        // Whoever named this node lied about its id, perhaps to draw us towards it.
+        d.lookups[i].candidates[k].progress = .Failed
+        return
+    }
+    d.lookups[i].candidates[k].progress = .Answered
+    if reply.get_bytes("token") is .Some(token) && token.len() <= MAX_TOKEN { d.lookups[i].candidates[k].token = token.clone() }
+    if d.lookups[i].for_peers && reply.get("values") is .Some(values) && values.items() is .Some(list) {
+        for v in 0..std.num.min(list.len(), MAX_REPLY_PEERS) { d.report(i, list[v].bytes() ?? []) }
+    }
+    d.offer_nodes(i, reply)
+}
+
+/// Reports the peer in `compact` unless this walk already did.
+priv fn Dht.report(mut d: Dht, i: u64, compact: [u8]) {
+    if compact.len() != 6 { return }
+    let addrs: Vec<std.sys.SocketAddr> = []
+    bloodrent.wire.read_compact(compact, false, mut addrs)
+    if addrs.is_empty() || !is_public(addrs[0]) { return }
+    let addr = addrs[0]
+    if d.lookups[i].peers.len() >= MAX_SEARCH_PEERS || d.found.len() >= MAX_FOUND || d.lookups[i].peers.contains(addr) { return }
+    d.lookups[i].peers.push(addr)
+    d.found.push(Found { hash: bloodrent.meta.InfoHash { bytes: d.lookups[i].target }, addr })
+}
+
+/// Asks the closest nodes that haven't been asked. The walk ends when the `K` closest that work have
+/// all answered, since then none of them knew a closer one.
+priv fn Dht.step(mut d: Dht, i: u64, now: u64) {
+    let in_flight: u64 = 0
+    for k in 0..d.lookups[i].candidates.len() {
+        if d.lookups[i].candidates[k].progress == .Asked && now < d.lookups[i].candidates[k].asked + LATE { in_flight += 1 }
+    }
+    let working: u64 = 0
+    let unfinished = false
+    for k in 0..d.lookups[i].candidates.len() {
+        if working >= K { break }
+        let progress = d.lookups[i].candidates[k].progress
+        if progress == .Failed { continue }
+        working += 1
+        if progress == .Asked { unfinished = true }
+        if progress != .Waiting || d.lookups[i].asked >= MAX_ASKED { continue }
+        unfinished = true
+        if in_flight >= ALPHA || !d.has_room() { continue }
+        in_flight += 1
+        d.lookups[i].asked += 1
+        d.lookups[i].candidates[k].progress = .Asked
+        d.lookups[i].candidates[k].asked = now
+        let to = d.lookups[i].candidates[k].addr
+        let target = d.lookups[i].target
+        let serial = d.lookups[i].serial
+        let tx = d.new_tx()
+        d.send(to, now, .Step(serial), tx, if d.lookups[i].for_peers { get_peers(tx, d.id, target) } else { find_node(tx, d.id, target) })
+    }
+    if !unfinished { d.finish(i, now) }
+}
+
+priv fn Dht.finish(mut d: Dht, i: u64, now: u64) {
+    if d.lookups[i].port is .Some(port) { d.announce(i, port, now) }
+    d.lookups[i].running = false
+    d.lookups[i].candidates.clear()
+    if d.lookups[i].for_peers {
+        d.lookups[i].misses = if d.lookups[i].peers.is_empty() { d.lookups[i].misses + 1 } else { 0 }
+        // Nobody found: look again after 1, 2, 4 and 8 minutes.
+        let misses = d.lookups[i].misses
+        d.lookups[i].next = now + (if misses == 0 { REFRESH } else { std.num.min(60 * SECOND << std.num.min(misses - 1, 4), REFRESH) })
+        return
+    }
+    let sparse = d.node_count() < 4 * K
+    d.lookups[i].next = now + (if sparse { 30 * SECOND } else { REFRESH })
+    // The first walks go to our own neighbourhood, later ones anywhere, to fill the far buckets.
+    d.lookups[i].target = d.id
+    if !sparse {
+        for b in 0..20u64 { d.lookups[i].target[b] = d.random.below(256).to_u8() }
+    }
+}
+
+/// Tells the closest nodes that answered walk `i` that we have its torrent.
+priv fn Dht.announce(mut d: Dht, i: u64, port: u16, now: u64) {
+    let told: u64 = 0
+    for k in 0..d.lookups[i].candidates.len() {
+        if told >= K || !d.has_room() { return }
+        if d.lookups[i].candidates[k].progress != .Answered { continue }
+        told += 1
+        if d.lookups[i].candidates[k].token.is_empty() { continue }
+        let to = d.lookups[i].candidates[k].addr
+        let tx = d.new_tx()
+        let bytes = announce_peer(tx, d.id, d.lookups[i].target, port, d.lookups[i].candidates[k].token)
+        d.send(to, now, .Announce, tx, move bytes)
+    }
+}
+
+// Queries. Dictionary keys must be in sorted order.
+
+priv fn find_node(tx: u32, id: [u8; 20], target: [u8; 20]) -> std.bytes.Bytes {
+    let out = query_head(id)
+    bloodrent.bencode.push_str(mut out, "target")
+    bloodrent.bencode.push_bytes(mut out, target)
+    query_tail(mut out, "find_node", tx)
+    out
+}
+
+priv fn get_peers(tx: u32, id: [u8; 20], hash: [u8; 20]) -> std.bytes.Bytes {
+    let out = query_head(id)
+    bloodrent.bencode.push_str(mut out, "info_hash")
+    bloodrent.bencode.push_bytes(mut out, hash)
+    query_tail(mut out, "get_peers", tx)
+    out
+}
+
+priv fn announce_peer(tx: u32, id: [u8; 20], hash: [u8; 20], port: u16, token: [u8]) -> std.bytes.Bytes {
+    let out = query_head(id)
+    bloodrent.bencode.push_str(mut out, "info_hash")
+    bloodrent.bencode.push_bytes(mut out, hash)
+    bloodrent.bencode.push_str(mut out, "port")
+    bloodrent.bencode.push_int(mut out, port.to_i64())
+    bloodrent.bencode.push_str(mut out, "token")
+    bloodrent.bencode.push_bytes(mut out, token)
+    query_tail(mut out, "announce_peer", tx)
+    out
+}
+
+priv fn query_head(id: [u8; 20]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("d1:ad2:id")
+    bloodrent.bencode.push_bytes(mut out, id)
+    out
+}
+
+priv fn query_tail(mut out: std.bytes.Bytes, name: str, tx: u32) {
+    out.push_str("e1:q")
+    bloodrent.bencode.push_str(mut out, name)
+    // `ro`: don't add us to routing tables (BEP 43).
+    out.push_str("2:roi1e1:t4:")
+    out.push_u32_be(tx)
+    out.push_str("1:y1:qe")
+}

@@ -1,0 +1,140 @@
+/// A torrent's files on disk.
+namespace bloodrent.store
+
+/// How many files stay open at once. Torrents can hold thousands, and a process may not.
+const MAX_OPEN: u64 = 16
+
+@derive(Copy)
+priv struct OpenFile {
+    index: u64
+    fd: i32
+}
+
+/// Reads and writes the torrent's data as if it were one long file. The caller must call `close`.
+pub struct Store {
+    /// The download folder. The files lie inside it.
+    pub dir: str
+    priv open: Vec<OpenFile> = []
+}
+
+pub fn Store.new(dir: str) -> Store { Store { dir: dir.clone() } }
+
+/// Closes every open file. The store can still be used, and opens them again.
+pub fn Store.close(mut s: Store) needs { std.sys.Fs } {
+    for f in s.open { std.sys.Fs.close_quiet(std.os.from_raw(f.fd)) }
+    s.open.clear()
+}
+
+/// The descriptor of file `index`, opened if needed. It is created only for writing.
+priv fn Store.file(mut s: Store, info: bloodrent.meta.Info, index: u64, create: bool) -> i32 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if s.open.find_index({ f => f.index == index }) is .Some(i) { return s.open[i].fd }
+    let path = std.path.join(s.dir, info.files[index].path)
+    if create { std.sys.Fs.make_dir_all(std.path.parent(path) ?? s.dir.clone())? }
+    // NoFollow: a symbolic link planted in the download folder must not send our writes elsewhere.
+    let how: std.sys.OpenHow = if create { .ReadWriteCreateNoFollow } else { .ReadWriteNoFollow }
+    let fd = std.os.into_raw(std.sys.Fs.open(path, how)?)
+    if s.open.len() >= MAX_OPEN && s.open.try_remove(0) is .Some(oldest) {
+        std.sys.Fs.close_quiet(std.os.from_raw(oldest.fd))
+    }
+    s.open.push(OpenFile { index, fd })
+    fd
+}
+
+/// The index of the file that holds byte `at`.
+priv fn file_at(info: bloodrent.meta.Info, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = info.files.len()
+    // The last file that starts at or before `at`; empty files before it share its offset.
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if info.files[mid].offset <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// Writes `data` at byte `at` of the torrent.
+pub fn Store.write(mut s: Store, info: bloodrent.meta.Info, at: u64, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    let i = file_at(info, at)
+    while done < data.len() {
+        let inside = at + done - info.files[i].offset
+        let n = std.num.min(data.len() - done, info.files[i].len - inside)
+        if n > 0 && !info.files[i].pad {
+            let f = std.os.from_raw(s.file(info, i, true)?)
+            let wrote = try std.sys.Fs.write_at(f, inside, data[done..done + n])
+            let _ = std.os.into_raw(move f)
+            let _ = wrote?
+        }
+        done += n
+        i += 1
+    }
+}
+
+/// Appends `len` bytes from byte `at` of the torrent to `into`. Fails if a file is missing or short.
+pub fn Store.read(mut s: Store, info: bloodrent.meta.Info, at: u64, len: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let done: u64 = 0
+    let i = file_at(info, at)
+    while done < len {
+        let inside = at + done - info.files[i].offset
+        let n = std.num.min(len - done, info.files[i].len - inside)
+        if info.files[i].pad {
+            for _ in 0..n { into.push_byte(0) }
+        } else if n > 0 {
+            let f = std.os.from_raw(s.file(info, i, false)?)
+            let got = try std.sys.Fs.read_at(f, inside, n, mut into)
+            let _ = std.os.into_raw(move f)
+            if got? < n { fail std.sys.io(.UnexpectedEof, info.files[i].path) }
+        }
+        done += n
+        i += 1
+    }
+}
+
+/// Creates the files that hold no data, which no write would reach.
+pub fn Store.create_empty(mut s: Store, info: bloodrent.meta.Info) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for i in 0..info.files.len() {
+        if info.files[i].len == 0 && !info.files[i].pad { let _ = s.file(info, i, true)? }
+    }
+}
+
+/// A file's size and time of change, to notice later that another program touched it.
+@derive(Copy, Eq)
+pub struct Stamp {
+    pub len: u64
+    pub modified: i64
+}
+
+/// One stamp per file. A file that isn't there has a zero stamp.
+pub fn Store.stamps(s: Store, info: bloodrent.meta.Info) -> Vec<Stamp> needs { std.sys.Fs } {
+    let out: Vec<Stamp> = []
+    for f in info.files {
+        let found = (try std.sys.Fs.stat(std.path.join(s.dir, f.path))).ok()
+        out.push(if found is .Some(st) { Stamp { len: st.len, modified: st.modified.ns } } else { Stamp { len: 0, modified: 0 } })
+    }
+    out
+}
+
+/// Deletes the torrent's files, then the folders that are left empty. Anything else in them stays.
+pub fn Store.delete(mut s: Store, info: bloodrent.meta.Info) needs { std.sys.Fs } fails { std.sys.IoError } {
+    s.close()
+    let folders: Vec<str> = []
+    for f in info.files {
+        if f.pad { continue }
+        let path = std.path.join(s.dir, f.path)
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        let folder = f.path.clone()
+        while (try std.path.parent(folder)).ok() is .Some(up) {
+            if up.is_empty() || up == "." || up == folder { break }
+            if !folders.contains(up) { folders.push(up.clone()) }
+            folder = up
+        }
+    }
+    // Longest first, so a folder is empty by the time its turn comes. `list` guards the removal:
+    // `remove` also fails on a folder that isn't empty, but a user's file must not depend on that.
+    folders.sort_by({ a, b => b.len().cmp(a.len()) })
+    for folder in folders {
+        let path = std.path.join(s.dir, folder)
+        let empty = try { std.sys.Fs.list(path)?.is_empty() } catch { _ => false }
+        if empty { std.sys.Fs.remove(path)? }
+    }
+}

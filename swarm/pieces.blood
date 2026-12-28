@@ -1,0 +1,268 @@
+/// Which pieces a torrent has, and which blocks to ask for next.
+namespace bloodrent.pieces
+
+/// One bit per piece, the first piece in the highest bit, as the wire protocol sends it.
+pub struct Bitfield {
+    priv bits: Vec<u8>
+    priv len: u64
+    priv ones: u64
+}
+
+pub fn Bitfield.new(len: u64) -> Bitfield {
+    Bitfield { bits: Vec.filled<u8>((len + 7) / 8, 0), len, ones: 0 }
+}
+
+/// The bitfield in `bytes`, or `.None` when its size is wrong or a bit past the last piece is set.
+pub fn Bitfield.from_bytes(bytes: [u8], len: u64) -> Option<Bitfield> {
+    if bytes.len() != (len + 7) / 8 { return .None }
+    let ones: u64 = 0
+    for i in 0..bytes.len() * 8 {
+        if (bytes[i / 8] >> (7 - (i % 8).to_u8())) & 1 == 1 {
+            if i >= len { return .None }
+            ones += 1
+        }
+    }
+    .Some(Bitfield { bits: bytes.to_vec(), len, ones })
+}
+
+pub fn Bitfield.len(b: Bitfield) -> u64 { b.len }
+pub fn Bitfield.count(b: Bitfield) -> u64 { b.ones }
+pub fn Bitfield.is_full(b: Bitfield) -> bool { b.ones == b.len }
+pub fn Bitfield.bytes(b: Bitfield) -> [u8] { b.bits.view_of() }
+
+pub fn Bitfield.has(b: Bitfield, i: u64) -> bool {
+    i < b.len && (b.bits[i / 8] >> (7 - (i % 8).to_u8())) & 1 == 1
+}
+
+/// Sets bit `i`. Returns whether it was clear before.
+pub fn Bitfield.set(mut b: Bitfield, i: u64) -> bool {
+    if i >= b.len || b.has(i) { return false }
+    b.bits[i / 8] |= 0x80 >> (i % 8).to_u8()
+    b.ones += 1
+    true
+}
+
+pub fn Bitfield.clear(mut b: Bitfield, i: u64) {
+    if !b.has(i) { return }
+    b.bits[i / 8] &= ~(0x80 >> (i % 8).to_u8())
+    b.ones -= 1
+}
+
+@derive(Copy, Eq)
+priv enum BlockState { Missing, Requested, Received }
+
+/// A piece being downloaded. It stays in memory until its hash is checked, so nothing unverified is
+/// ever written to disk.
+pub struct Partial {
+    pub piece: u64
+    pub data: Vec<u8>
+    priv blocks: Vec<BlockState>
+    priv received: u64
+    /// Who sent the blocks, to know whom to blame when the hash is wrong.
+    pub senders: Vec<u64> = []
+}
+
+/// What came of a block that arrived.
+pub enum Received {
+    /// Not a block we were waiting for: unrequested, a repeat, or the wrong size.
+    Unwanted
+    Stored
+    /// The last block of a piece. The caller verifies the piece and calls `finish`.
+    Complete(Partial)
+}
+
+pub struct Picker {
+    pub have: Bitfield
+    pub partials: Vec<Partial>
+    /// How many connected peers have each piece.
+    priv availability: Vec<u32>
+    priv piece_len: u64
+    priv total: u64
+    priv random: std.rand.Rng
+}
+
+pub fn Picker.new(info: bloodrent.meta.Info, seed: u64) -> Picker {
+    let n = info.piece_count()
+    Picker {
+        have: Bitfield.new(n)
+        partials: []
+        availability: Vec.filled<u32>(n, 0)
+        piece_len: info.piece_len
+        total: info.total
+        random: std.rand.seeded(seed)
+    }
+}
+
+pub fn Picker.piece_size(p: Picker, piece: u64) -> u64 {
+    std.num.min(p.piece_len, p.total - piece * p.piece_len)
+}
+
+/// Verified bytes.
+pub fn Picker.done(p: Picker) -> u64 {
+    if p.have.len() == 0 { return 0 }
+    let n = p.have.count() * p.piece_len
+    let last = p.have.len() - 1
+    if p.have.has(last) { n - p.piece_len + p.piece_size(last) } else { n }
+}
+
+pub fn Picker.left(p: Picker) -> u64 { p.total - p.done() }
+
+pub fn Picker.peer_joined(mut p: Picker, has: Bitfield) {
+    for i in 0..p.availability.len() {
+        if has.has(i) { p.availability[i] += 1 }
+    }
+}
+
+pub fn Picker.peer_left(mut p: Picker, has: Bitfield) {
+    for i in 0..p.availability.len() {
+        if has.has(i) && p.availability[i] > 0 { p.availability[i] -= 1 }
+    }
+}
+
+pub fn Picker.peer_got(mut p: Picker, piece: u64) { p.availability[piece] += 1 }
+
+/// Whether a peer with `has` can give us anything.
+pub fn Picker.wants_from(p: Picker, has: Bitfield) -> bool {
+    if p.have.is_full() { return false }
+    let ours = p.have.bytes()
+    let theirs = has.bytes()
+    for i in 0..std.num.min(ours.len(), theirs.len()) {
+        if theirs[i] & ~ours[i] != 0 { return true }
+    }
+    false
+}
+
+priv fn Picker.block(p: Picker, piece: u64, index: u64) -> bloodrent.wire.Block {
+    let begin = index * bloodrent.wire.BLOCK_LEN
+    let len = std.num.min(bloodrent.wire.BLOCK_LEN, p.piece_size(piece) - begin)
+    bloodrent.wire.Block { piece: piece.to_u32(), begin: begin.to_u32(), len: len.to_u32() }
+}
+
+/// Appends up to `count` blocks to request from a peer that has `has` and already owes us `pending`.
+///
+/// Pieces already started come first, so they finish and can be shared. Then the rarest piece starts,
+/// so that no piece disappears when a peer leaves. At the very end every missing block is on its way
+/// from someone, and one slow peer could hold up the whole download, so blocks are asked for twice.
+pub fn Picker.pick(mut p: Picker, has: Bitfield, count: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>) {
+    let want = out.len() + count
+    for k in 0..p.partials.len() {
+        if out.len() >= want { return }
+        if has.has(p.partials[k].piece) { p.take_missing(k, want, mut out) }
+    }
+    while out.len() < want {
+        let .Some(piece) = p.rarest(has) else { break }
+        let blocks = (p.piece_size(piece) - 1) / bloodrent.wire.BLOCK_LEN + 1
+        p.partials.push(Partial { piece, data: [], blocks: Vec.filled<BlockState>(blocks, .Missing), received: 0 })
+        p.take_missing(p.partials.len() - 1, want, mut out)
+    }
+    if out.len() < want && p.is_endgame() { p.repeat_requested(has, want, pending, mut out) }
+}
+
+priv fn Picker.take_missing(mut p: Picker, k: u64, want: u64, mut out: Vec<bloodrent.wire.Block>) {
+    let piece = p.partials[k].piece
+    for b in 0..p.partials[k].blocks.len() {
+        if out.len() >= want { return }
+        if p.partials[k].blocks[b] == .Missing {
+            p.partials[k].blocks[b] = .Requested
+            out.push(p.block(piece, b))
+        }
+    }
+}
+
+/// The rarest piece nobody has started that a peer with `has` could give us. Ties break at random, so
+/// peers that start together don't all fetch the same piece.
+priv fn Picker.rarest(mut p: Picker, has: Bitfield) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_count = std.u32.MAX
+    let ties: u64 = 0
+    for i in 0..p.availability.len() {
+        let n = p.availability[i]
+        if n > best_count || p.have.has(i) || !has.has(i) || p.is_started(i) { continue }
+        if n < best_count {
+            best_count = n
+            ties = 0
+        }
+        ties += 1
+        if p.random.below(ties) == 0 { best = .Some(i) }
+    }
+    best
+}
+
+priv fn Picker.is_started(p: Picker, piece: u64) -> bool {
+    for k in 0..p.partials.len() {
+        if p.partials[k].piece == piece { return true }
+    }
+    false
+}
+
+/// Every piece is here or started, and every block of those is here or requested.
+pub fn Picker.is_endgame(p: Picker) -> bool {
+    if p.partials.is_empty() || p.have.count() + p.partials.len() < p.have.len() { return false }
+    for k in 0..p.partials.len() {
+        if p.partials[k].blocks.contains(.Missing) { return false }
+    }
+    true
+}
+
+priv fn Picker.repeat_requested(p: Picker, has: Bitfield, want: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>) {
+    for k in 0..p.partials.len() {
+        if !has.has(p.partials[k].piece) { continue }
+        for b in 0..p.partials[k].blocks.len() {
+            if out.len() >= want { return }
+            let block = p.block(p.partials[k].piece, b)
+            if p.partials[k].blocks[b] == .Requested && !pending.contains(block) && !out.contains(block) {
+                out.push(block)
+            }
+        }
+    }
+}
+
+/// Gives back a block a peer will not send, so that others are asked for it.
+pub fn Picker.release(mut p: Picker, block: bloodrent.wire.Block) {
+    for k in 0..p.partials.len() {
+        if p.partials[k].piece != block.piece.to_u64() { continue }
+        let b = block.begin.to_u64() / bloodrent.wire.BLOCK_LEN
+        if p.partials[k].blocks[b] == .Requested { p.partials[k].blocks[b] = .Missing }
+        // Nothing arrived and nothing is coming: forget the piece, so the rarest can be chosen again.
+        if p.partials[k].received == 0 && !p.partials[k].blocks.contains(.Requested) {
+            let _ = p.partials.try_remove(k)
+        }
+        return
+    }
+}
+
+/// Stores the data of `block`, sent by the peer numbered `sender`.
+pub fn Picker.receive(mut p: Picker, block: bloodrent.wire.Block, data: [u8], sender: u64) -> Received {
+    let piece = block.piece.to_u64()
+    let begin = block.begin.to_u64()
+    if piece >= p.have.len() || begin % bloodrent.wire.BLOCK_LEN != 0 || begin >= p.piece_size(piece) { return .Unwanted }
+    let index = begin / bloodrent.wire.BLOCK_LEN
+    if p.block(piece, index).len.to_u64() != data.len() { return .Unwanted }
+    let size = p.piece_size(piece)
+    for k in 0..p.partials.len() {
+        if p.partials[k].piece != piece { continue }
+        if p.partials[k].blocks[index] == .Received { return .Unwanted }
+        if p.partials[k].data.is_empty() { p.partials[k].data = Vec.filled<u8>(size, 0) }
+        copy_into(mut p.partials[k].data, begin, data)
+        p.partials[k].blocks[index] = .Received
+        p.partials[k].received += 1
+        if !p.partials[k].senders.contains(sender) { p.partials[k].senders.push(sender) }
+        if p.partials[k].received < p.partials[k].blocks.len() { return .Stored }
+        if p.partials.try_remove(k) is .Some(done) { return .Complete(move done) }
+    }
+    .Unwanted
+}
+
+priv fn copy_into(mut to: Vec<u8>, at: u64, from: [u8]) {
+    let room = to.slice_mut(at, at + from.len())
+    let _ = std.slice.copy_from(mut room, from)
+}
+
+/// The bytes that have arrived of unfinished pieces.
+pub fn Picker.partial_bytes(p: Picker) -> u64 {
+    let n: u64 = 0
+    for k in 0..p.partials.len() {
+        n += std.num.min(p.partials[k].received * bloodrent.wire.BLOCK_LEN, p.piece_size(p.partials[k].piece))
+    }
+    n
+}

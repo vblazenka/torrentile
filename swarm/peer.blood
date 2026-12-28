@@ -1,0 +1,120 @@
+/// One connection to a peer.
+namespace bloodrent.peer
+
+/// Bytes per second over the last four seconds.
+@derive(Copy)
+pub struct Rate {
+    priv buckets: [u64; 5] = [0; 5]
+    priv at: u64 = 0
+    pub total: u64 = 0
+}
+
+pub fn Rate.new() -> Rate { Rate {} }
+
+pub fn Rate.add(mut r: Rate, n: u64) {
+    r.buckets[r.at] += n
+    r.total += n
+}
+
+/// Starts the next second.
+pub fn Rate.tick(mut r: Rate) {
+    r.at = (r.at + 1) % 5
+    r.buckets[r.at] = 0
+}
+
+pub fn Rate.per_second(r: Rate) -> u64 {
+    let sum: u64 = 0
+    for i in 0..5u64 {
+        if i != r.at { sum += r.buckets[i] }
+    }
+    sum / 4
+}
+
+@derive(Copy, Eq)
+pub enum Phase { Connecting, Handshaking, Ready }
+
+pub struct Peer {
+    /// Names the connection for as long as the program runs. Descriptors get reused; this doesn't.
+    pub serial: u64
+    pub fd: i32
+    /// `.None` for an incoming connection whose address the system didn't give.
+    pub addr: Option<std.sys.SocketAddr>
+    pub incoming: bool
+    /// The torrent's id, or 0 until an incoming handshake names it.
+    pub torrent: u64
+    pub phase: Phase
+    /// Closed, and removed at the end of the engine's turn.
+    pub dead: bool = false
+    /// When the connection was opened, and when each side last sent something.
+    pub opened: u64
+    pub heard: u64
+    pub spoke: u64
+    pub rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub tx: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The poller tells us when the socket takes more.
+    pub awaiting_write: bool = false
+    pub client: str = ""
+    pub peer_id: [u8; 20] = [0; 20]
+    pub extended: bool = false
+    /// The ids the peer gave its extensions; 0 when it has none.
+    pub metadata_id: u8 = 0
+    pub metadata_size: u64 = 0
+    pub has: bloodrent.pieces.Bitfield
+    /// What the peer said it has before we knew how many pieces there are.
+    pub early_bits: Vec<u8> = []
+    pub early_haves: Vec<u32> = []
+    pub chokes_us: bool = true
+    pub we_choke: bool = true
+    pub wants_ours: bool = false
+    pub we_want: bool = false
+    /// Blocks we asked for.
+    pub pending: Vec<bloodrent.wire.Block> = []
+    /// When the last block came, or the first was asked for.
+    pub progress: u64 = 0
+    /// Stopped sending in the middle of requests; gets one at a time until it recovers.
+    pub snubbed: bool = false
+    /// How many pieces with a wrong hash it had a part in.
+    pub strikes: u64 = 0
+    /// Blocks the peer asked for.
+    pub asked: Vec<bloodrent.wire.Block> = []
+    pub down: Rate = Rate {}
+    pub up: Rate = Rate {}
+}
+
+/// How many requests to keep in flight: about two seconds' worth, so that the connection never idles.
+pub fn Peer.pipeline(p: Peer) -> u64 {
+    if p.snubbed { return 1 }
+    std.num.clamp(p.down.per_second() * 2 / bloodrent.wire.BLOCK_LEN + 8, 16, 400)
+}
+
+/// The program behind a peer id (BEP 20): `qBittorrent 4.6.0` for `-qB4600-..`.
+pub fn client_name(id: [u8; 20]) -> str {
+    if id[0] != '-' || id[7] != '-' { return "" }
+    let code = std.text.from_utf8_lossy([id[1], id[2]])
+    let name = match code {
+        "qB" => "qBittorrent"
+        "TR" => "Transmission"
+        "DE" => "Deluge"
+        "lt" => "rTorrent"
+        "LT" => "libtorrent"
+        "UT" => "uTorrent"
+        "UM" => "uTorrent Mac"
+        "UW" => "uTorrent Web"
+        "BT" => "BitTorrent"
+        "AZ" => "Vuze"
+        "BI" => "BiglyBT"
+        "KT" => "KTorrent"
+        "WW" => "WebTorrent"
+        "FD" => "Free Download Manager"
+        "A2" => "aria2"
+        _ => return bloodrent.text.printable(code, 8)
+    }
+    let version = ""
+    for i in 3..6u64 {
+        let c = id[i]
+        if c < '0' || c > '9' { return name }
+        if i > 3 { version.push(".") }
+        version.push_byte(c)
+    }
+    "$name $version"
+}

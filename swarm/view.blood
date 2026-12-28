@@ -1,0 +1,107 @@
+/// What the window and the engine tell each other. They run on different threads and share nothing
+/// else.
+namespace bloodrent.view
+
+@derive(Copy, Eq, Show)
+pub enum Status {
+    /// Comparing the files on disk with the torrent's hashes.
+    Checking
+    /// A magnet link: asking peers for the torrent's description.
+    FetchingInfo
+    Downloading
+    Seeding
+    Paused
+    /// Stopped by an error, such as a full disk. `Torrent.error` says which.
+    Failed
+}
+
+/// One row of the list.
+pub struct Torrent {
+    pub id: u64
+    pub name: str
+    pub status: Status
+    pub error: str = ""
+    /// Total bytes; 0 while the description is being fetched.
+    pub size: u64 = 0
+    /// Verified bytes, or bytes looked at so far while `Checking`.
+    pub done: u64 = 0
+    /// Bytes per second.
+    pub down: u64 = 0
+    pub up: u64 = 0
+    /// Connected peers, and how many of them have everything.
+    pub peers: u64 = 0
+    pub seeds: u64 = 0
+    /// Seconds until the download ends, when that can be estimated.
+    pub eta: Option<u64> = .None
+    /// Payload bytes since the torrent was added.
+    pub uploaded: u64 = 0
+    pub downloaded: u64 = 0
+    /// The file or folder on disk.
+    pub path: str = ""
+}
+
+pub struct File {
+    pub path: str
+    pub size: u64
+    pub done: u64
+}
+
+pub struct Peer {
+    pub address: str
+    pub client: str
+    /// 0 to 1000.
+    pub permille: u64
+    pub down: u64
+    pub up: u64
+}
+
+pub struct Tracker {
+    pub url: str
+    /// `Working`, `Announcing…`, an error message and so on.
+    pub status: str
+    pub seeds: Option<u64> = .None
+    pub leechers: Option<u64> = .None
+    /// Seconds until the next announce.
+    pub next: Option<u64> = .None
+}
+
+/// Everything about the selected torrent.
+pub struct Detail {
+    pub id: u64
+    pub hash: str
+    pub dir: str
+    pub piece_len: u64
+    pub pieces: u64
+    pub pieces_done: u64
+    /// How complete each stretch of the torrent is, 0 to 255, in at most 200 equal stretches.
+    pub map: Vec<u8> = []
+    pub files: Vec<File> = []
+    pub peers: Vec<Peer> = []
+    pub trackers: Vec<Tracker> = []
+}
+
+@derive(std.Default)
+pub struct Snapshot {
+    /// In the order they were added.
+    pub torrents: Vec<Torrent> = []
+    pub detail: Option<Detail> = .None
+    pub down: u64 = 0
+    pub up: u64 = 0
+    /// The port we accept connections on, 0 when there is none.
+    pub port: u16 = 0
+    pub dht_nodes: u64 = 0
+    /// Messages for the user since the last snapshot, such as "Already in the list".
+    pub notices: Vec<str> = []
+}
+
+pub enum Command {
+    /// The path of a `.torrent` file, or a magnet link, and the folder to download into.
+    Add { what: str, dir: str }
+    Pause(u64)
+    Resume(u64)
+    Remove { id: u64, delete_files: bool }
+    Recheck(u64)
+    /// The torrent whose `Detail` the window shows.
+    Select(Option<u64>)
+    Quit
+}

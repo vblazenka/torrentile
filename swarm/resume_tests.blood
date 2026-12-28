@@ -1,0 +1,109 @@
+namespace bloodrent.resume
+
+priv const DIR: str = "/state/bloodrent"
+
+priv fn addr(text: str) -> std.sys.SocketAddr {
+    (try std.sys.SocketAddr.parse(text)).ok() ?? std.sys.SocketAddr.localhost(1)
+}
+
+/// A record whose info section is the bytes of `info`.
+priv fn sample(info: str, added: u64) -> Record {
+    let raw = std.bytes.of_str(info)
+    Record {
+        source: bloodrent.meta.Source {
+            hash: bloodrent.meta.InfoHash.of(raw), name: "Ä name", trackers: ["http://t/a", "udp://u:1/"]
+            info_bytes: move raw, peers: [addr("10.0.0.1:6881")]
+        }
+        dir: "/Users/x/Downloads", paused: true, uploaded: 5, downloaded: 6, added, have: b"\x80\x01"
+        stamps: [bloodrent.store.Stamp { len: 7, modified: 1_700_000_000_000_000_000 }, bloodrent.store.Stamp { len: 0, modified: -1 }]
+    }
+}
+
+test "a record survives the round trip" {
+    let r = decode(encode(sample("info", 3)))?
+    assert r.source.hash == bloodrent.meta.InfoHash.of(b"info")
+    assert r.source.name == "Ä name" && r.dir == "/Users/x/Downloads"
+    assert r.source.trackers.len() == 2 && r.source.trackers[1] == "udp://u:1/"
+    assert r.source.peers.len() == 1 && r.source.peers[0].text() == "10.0.0.1:6881"
+    assert r.source.info_bytes.len() == 4
+    assert r.paused && r.uploaded == 5 && r.downloaded == 6 && r.added == 3
+    assert r.have.len() == 2 && r.have[0] == 0x80 && r.have[1] == 1
+    assert r.stamps.len() == 2 && r.stamps[0].len == 7 && r.stamps[1].modified == -1
+}
+
+test "a magnet without its description is remembered too" {
+    let r = sample("x", 0)
+    r.source.info_bytes = []
+    r.have = []
+    r.stamps = []
+    r.paused = false
+    let back = decode(encode(r))?
+    assert back.source.hash == bloodrent.meta.InfoHash.of(b"x")
+    assert back.source.info_bytes.is_empty() && back.stamps.is_empty() && !back.paused
+}
+
+test "every truncated record is refused" {
+    let whole = encode(sample("info", 1))
+    for n in 0..whole.len() {
+        assert (try decode(whole.view_of()[..n])).is_err()
+    }
+}
+
+test "a description that does not match the hash is refused" {
+    let r = sample("info", 1)
+    r.source.info_bytes = b"other"
+    assert (try decode(encode(r))).is_err()
+}
+
+test "torrents load in the order they were added, and damaged files stay" {
+    provide { std.sys.MemFs } {
+        assert load_all(DIR).is_empty()
+        save(DIR, sample("second", 2))?
+        save(DIR, sample("first", 1))?
+        std.sys.write_text("$DIR/0000.resume", "garbage")?
+        std.sys.write_text("$DIR/1111.resume", "")?
+        std.sys.write_text("$DIR/notes.txt", "not ours")?
+        let all = load_all(DIR)
+        assert all.len() == 2
+        assert all[0].added == 1 && all[1].added == 2
+        assert std.sys.Fs.exists("$DIR/0000.resume")?
+    }
+}
+
+test "saving again replaces, and forgetting twice is fine" {
+    provide { std.sys.MemFs } {
+        let r = sample("a", 1)
+        save(DIR, r)?
+        r.uploaded = 99
+        save(DIR, r)?
+        let all = load_all(DIR)
+        assert all.len() == 1 && all[0].uploaded == 99
+        forget(DIR, r.source.hash)?
+        forget(DIR, r.source.hash)?
+        assert load_all(DIR).is_empty()
+    }
+}
+
+test "DHT contacts are remembered, and a damaged file means none" {
+    provide { std.sys.MemFs } {
+        assert load_nodes(DIR).is_empty()
+        save_nodes(DIR, [addr("1.2.3.4:5"), addr("[2001:db8::1]:6")])?
+        let nodes = load_nodes(DIR)
+        assert nodes.len() == 2 && nodes[0].text() == "1.2.3.4:5" && nodes[1].port() == 6
+        std.sys.write_text("$DIR/dht.nodes", "l3:")?
+        assert load_nodes(DIR).is_empty()
+        save_nodes(DIR, [])?
+        assert load_all(DIR).is_empty()
+    }
+}
+
+test "the download folder is remembered while it exists" {
+    provide { std.sys.MemFs } {
+        assert load_folder("/state") is .None
+        std.sys.Fs.make_dir_all("/films")?
+        save_folder("/state", "/films")?
+        assert load_folder("/state") == .Some("/films")
+        std.sys.Fs.remove_tree("/films")?
+        assert load_folder("/state") is .None
+    }
+}

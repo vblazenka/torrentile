@@ -1,0 +1,53 @@
+namespace bloodrent.tracker
+
+priv fn sample(url: str) -> Announce {
+    Announce {
+        url: url.clone(), hash: bloodrent.meta.InfoHash.of(b"abc"), peer_id: b"-BL0100-abcdefghijkl"
+        port: 6881, uploaded: 1, downloaded: 2, left: 3, event: .Started
+    }
+}
+
+priv fn refusal(body: [u8]) -> str {
+    try { let _ = parse_http(body)?; "accepted" } catch { e => e.message.clone() }
+}
+
+test "the HTTP query escapes raw bytes and keeps the tracker's own query" {
+    let url = http_url(sample("http://t/ann?key=1"))
+    assert url.starts_with("http://t/ann?key=1&info_hash=%A9%99%3E6G%06%81j%BA%3E%25qxP%C2l%9C%D0%D8%9D&peer_id=-BL0100-abcdefghijkl&port=6881")
+    assert url.contains("&left=3&compact=1") && url.ends_with("&event=started")
+}
+
+test "compact, IPv6 and dictionary peers are all read" {
+    let compact = parse_http(b"d8:completei5e10:incompletei2e8:intervali900e5:peers6:\x01\x02\x03\x04\x00\x506:peers618:\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x51e")?
+    assert compact.interval == 900 && compact.seeds == .Some(5) && compact.leechers == .Some(2)
+    assert compact.peers.len() == 2
+    assert compact.peers[0].text() == "1.2.3.4:80"
+    assert compact.peers[1].port() == 81
+    let listed = parse_http(b"d8:intervali60e5:peersld2:ip9:127.0.0.14:porti7eed2:ip3:bad4:porti7eeee")?
+    assert listed.peers.len() == 1 && listed.peers[0].text() == "127.0.0.1:7"
+}
+
+test "a tracker's refusal is shown, without control characters" {
+    assert refusal(b"d14:failure reason9:not\nfounde") == "Tracker: notfound"
+    assert refusal(b"<html>") == "The tracker's answer was not understood"
+}
+
+test "UDP requests have the layout of BEP 15" {
+    assert udp_connect(7).len() == 16
+    let req = udp_announce(sample("udp://t:1"), 0x0102030405060708, 9, 1)
+    assert req.len() == 98
+    assert std.bytes.load_u32_be(req, 8) == 1 && std.bytes.load_u32_be(req, 12) == 9
+    assert std.bytes.load_u64_be(req, 64) == 3
+    assert std.bytes.load_u32_be(req, 80) == 2
+    assert std.bytes.load_u16_be(req, 96) == 6881
+}
+
+test "UDP replies to other requests are ignored and errors are shown" {
+    assert udp_body(b"\x00\x00\x00\x01\x00\x00\x00\x08", 1, 9)? is .None
+    assert udp_body(b"\x00\x00", 1, 9)? is .None
+    let r = try { let _ = udp_body(b"\x00\x00\x00\x03\x00\x00\x00\x09nope", 1, 9)?; "ok" } catch { e => e.message.clone() }
+    assert r == "Tracker: nope"
+    let reply = parse_udp(b"\x00\x00\x00\x3c\x00\x00\x00\x02\x00\x00\x00\x03\x7f\x00\x00\x01\x00\x09", false)?
+    assert reply.interval == 60 && reply.leechers == .Some(2) && reply.seeds == .Some(3)
+    assert reply.peers.len() == 1 && reply.peers[0].port() == 9
+}
