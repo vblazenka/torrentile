@@ -1,0 +1,268 @@
+/// The window: what it shows, and what the user can do in it.
+namespace bloodrent.ui
+
+@derive(Copy, Eq, Show)
+pub enum Filter { All, Downloading, Seeding, Paused }
+
+@derive(Copy, Eq, Show)
+pub enum Tab { Overview, Files, Peers, Trackers }
+
+pub enum Msg {
+    /// Time to take the engine's latest snapshot. The caller does that; see `State.receive`.
+    Tick
+    ChooseFiles
+    ChooseFolder
+    /// The link field changed.
+    Link(str)
+    AddLink
+    Show(Filter)
+    Select(u64)
+    /// Moves the selection down the list, or up.
+    Move { down: bool }
+    Open(Tab)
+    /// Pauses or resumes one torrent.
+    Toggle(u64)
+    ToggleSelected
+    Reveal(u64)
+    Recheck(u64)
+    AskRemove(u64)
+    AskRemoveSelected
+    Remove { delete_files: bool }
+    /// Closes the dialog if one is open, and the details otherwise.
+    Dismiss
+}
+
+/// The torrent the removal dialog is about.
+pub struct Removal {
+    pub id: u64
+    pub name: str
+}
+
+/// A message at the bottom of the window that goes away by itself.
+pub struct Notice {
+    pub text: str
+    priv ticks_left: u64
+}
+
+/// One torrent's speeds, oldest first, one per snapshot.
+pub struct History {
+    pub id: u64
+    pub down: Vec<u64> = []
+    pub up: Vec<u64> = []
+}
+
+/// How many snapshots a speed graph covers: a minute, at `TICK_MS`.
+pub const HISTORY: u64 = 120
+pub const TICK_MS: i64 = 500
+priv const NOTICE_TICKS: u64 = 12
+priv const MAX_NOTICES: u64 = 3
+
+pub struct State {
+    pub snap: bloodrent.view.Snapshot
+    /// What the user asked for since the caller last emptied it.
+    pub outbox: Vec<bloodrent.view.Command>
+    /// Where new torrents go.
+    pub download_dir: str
+    pub selected: Option<u64> = .None
+    pub filter: Filter = .All
+    pub tab: Tab = .Overview
+    pub link: str = ""
+    pub removing: Option<Removal> = .None
+    pub notices: Vec<Notice> = []
+    pub history: Vec<History> = []
+}
+
+pub fn State.new(download_dir: str) -> State {
+    State { snap: bloodrent.view.Snapshot {}, outbox: [], download_dir: download_dir.clone() }
+}
+
+/// Shows `snap` from now on. Call it on every `Msg.Tick`, even with an unchanged snapshot, so that
+/// the speed graphs and notices keep time.
+pub fn State.receive(mut s: State, move snap: bloodrent.view.Snapshot) {
+    for n in mut s.notices { n.ticks_left -= 1 }
+    s.notices.retain({ n => n.ticks_left > 0 })
+    for text in snap.notices { s.notify(text) }
+    s.remember(snap)
+    s.snap = move snap
+    if s.selected is .Some(id) && s.find(id) is .None { s.select(.None) }
+    let gone = if s.removing is .Some(r) { s.find(r.id) is .None } else { false }
+    if gone { s.removing = .None }
+}
+
+priv fn State.remember(mut s: State, snap: bloodrent.view.Snapshot) {
+    s.history.retain({ h => snap.torrents.find_index({ t => t.id == h.id }) is .Some(_) })
+    for t in snap.torrents {
+        let at = s.history.find_index({ h => h.id == t.id }) ?? s.history.len()
+        if at == s.history.len() { s.history.push(History { id: t.id }) }
+        s.history[at].down.push(t.down)
+        s.history[at].up.push(t.up)
+        if s.history[at].down.len() > HISTORY {
+            s.history[at].down.drop_front(1)
+            s.history[at].up.drop_front(1)
+        }
+    }
+}
+
+/// Shows `text` at the bottom of the window for a few seconds.
+pub fn State.notify(mut s: State, text: str) {
+    s.notices.retain({ n => n.text != text })
+    s.notices.push(Notice { text: text.clone(), ticks_left: NOTICE_TICKS })
+    if s.notices.len() > MAX_NOTICES { s.notices.drop_front(s.notices.len() - MAX_NOTICES) }
+}
+
+/// The torrent numbered `id`, unless it is gone.
+pub fn State.find(s: State, id: u64) -> Option<view bloodrent.view.Torrent> {
+    let at = s.snap.torrents.find_index({ t => t.id == id }) ?? return .None
+    s.snap.torrents.get_view(at)
+}
+
+pub fn Filter.accepts(f: Filter, status: bloodrent.view.Status) -> bool {
+    match f {
+        .All => true
+        .Downloading => status == .Downloading || status == .FetchingInfo || status == .Checking || status == .Failed
+        .Seeding => status == .Seeding
+        .Paused => status == .Paused
+    }
+}
+
+pub fn State.count(s: State, f: Filter) -> u64 {
+    let n: u64 = 0
+    for t in s.snap.torrents {
+        if f.accepts(t.status) { n += 1 }
+    }
+    n
+}
+
+priv fn State.select(mut s: State, id: Option<u64>) {
+    if s.selected == id { return }
+    s.selected = id
+    s.outbox.push(.Select(id))
+}
+
+/// Selects the row after or before the selected one, or the first when none is.
+priv fn State.move_selection(mut s: State, down: bool) {
+    let shown: Vec<u64> = []
+    for t in s.snap.torrents {
+        if s.filter.accepts(t.status) { shown.push(t.id) }
+    }
+    if shown.is_empty() { return }
+    let to: u64 = 0
+    if s.selected is .Some(id) && shown.find_index({ x => x == id }) is .Some(at) {
+        to = if down { std.num.min(at + 1, shown.len() - 1) } else { at.saturating_sub(1) }
+    }
+    s.select(.Some(shown[to]))
+}
+
+priv fn State.toggle(mut s: State, id: u64) {
+    let .Some(t) = s.find(id) else { return }
+    let stopped = t.status == .Paused || t.status == .Failed
+    s.outbox.push(if stopped { .Resume(id) } else { .Pause(id) })
+}
+
+priv fn State.ask_remove(mut s: State, id: u64) {
+    let .Some(t) = s.find(id) else { return }
+    s.removing = .Some(Removal { id, name: t.name.clone() })
+}
+
+priv fn State.add(mut s: State, what: str) {
+    s.outbox.push(.Add { what: what.clone(), dir: s.download_dir.clone() })
+}
+
+/// Handles one message. Everything the engine has to do is pushed to `outbox`.
+pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { ui.desktop.Host } {
+    match move msg {
+        .Tick => {}
+        .ChooseFiles => choose_files(mut s)
+        .ChooseFolder => choose_folder(mut s)
+        .Link(text) => { s.link = move text }
+        .AddLink => {
+            let link = s.link.trim()
+            if link.is_empty() { return }
+            if link.starts_with("magnet:?") {
+                s.add(link)
+                s.link = ""
+            } else {
+                s.notify("That is not a magnet link. It should start with magnet:?")
+            }
+        }
+        .Show(f) => {
+            s.filter = f
+            let hidden = if s.selected is .Some(id) && s.find(id) is .Some(t) { !f.accepts(t.status) } else { false }
+            if hidden { s.select(.None) }
+        }
+        .Select(id) => s.select(.Some(id))
+        .Move { down } => s.move_selection(down)
+        .Open(tab) => { s.tab = tab }
+        .Toggle(id) => s.toggle(id)
+        .ToggleSelected => if s.selected is .Some(id) { s.toggle(id) }
+        .Reveal(id) => reveal(mut s, id)
+        .Recheck(id) => s.outbox.push(.Recheck(id))
+        .AskRemove(id) => s.ask_remove(id)
+        .AskRemoveSelected => if s.selected is .Some(id) { s.ask_remove(id) }
+        .Remove { delete_files } => {
+            let id = if s.removing is .Some(r) { r.id } else { return }
+            s.removing = .None
+            s.outbox.push(.Remove { id, delete_files })
+            if s.selected == .Some(id) { s.select(.None) }
+        }
+        .Dismiss => if s.removing is .Some(_) { s.removing = .None } else { s.select(.None) }
+    }
+}
+
+priv fn choose_files(mut s: State) needs { ui.desktop.Host } {
+    let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+        title: .Some("Add torrents")
+        prompt: .Some("Add")
+        allows_multiple: true
+        allowed_extensions: ["torrent"]
+    }) catch { e => {
+        s.notify("The file dialog could not be opened: ${reason(e)}")
+        return
+    } }
+    if picked is .Some(paths) {
+        for path in paths { s.add(path) }
+    }
+}
+
+priv fn choose_folder(mut s: State) needs { ui.desktop.Host } {
+    let picked = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+        title: .Some("Download folder")
+        prompt: .Some("Choose")
+        directory: .Some(s.download_dir.clone())
+        can_choose_files: false
+        can_choose_directories: true
+    }) catch { e => {
+        s.notify("The folder dialog could not be opened: ${reason(e)}")
+        return
+    } }
+    if picked is .Some(paths) && paths.len() > 0 { s.download_dir = paths[0].clone() }
+}
+
+priv fn reveal(mut s: State, id: u64) needs { ui.desktop.Host } {
+    let path = if s.find(id) is .Some(t) { t.path.clone() } else { return }
+    try { ui.desktop.reveal_file(path)? } catch { e => s.notify("Finder could not show it: ${reason(e)}") }
+}
+
+fn reason(e: ui.desktop.Error) -> str {
+    match e {
+        .Unsupported => "this system does not support it"
+        .InvalidUrl { message } | .InvalidInput { message } | .Failed { message } => message.clone()
+    }
+}
+
+/// The one window, and the timer that sends `Msg.Tick`.
+pub fn shell(_s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "bloodrent", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(980.0, 640.0)
+            min: .Some(ui.app.Size.new(MIN_W, MIN_H))
+            // Centres the window buttons in a bar as high as ours; see `WINDOW_BUTTONS`.
+            toolbar: .Unified {}
+        }
+        capacity: 2048
+    })
+    sh.every("tick", std.time.millis(TICK_MS), .Tick)
+}
+
+pub const MIN_W: f32 = 760.0
+pub const MIN_H: f32 = 480.0

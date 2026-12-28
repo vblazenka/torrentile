@@ -1,0 +1,118 @@
+/// Colours, type and the few controls the window is made of.
+namespace bloodrent.ui
+
+const BG: u32 = 0x16181a
+const PANEL: u32 = 0x1b1e20
+const INK: u32 = 0xeceeef
+const MUTED: u32 = 0xa0a7ad
+const FAINT: u32 = 0x7f878e
+/// The one accent: progress, the selection and the main action.
+const ACCENT: u32 = 0x45b8a0
+const DANGER: u32 = 0xec6a5e
+
+fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+/// `INK` over `BG`, faintly: separators and hovered or raised surfaces.
+fn wash(alpha: f32) -> ui.Color { ui.Color.over_srgb(color(BG), color(INK), alpha) }
+
+/// `INK` as a translucent layer, for shapes that also lie on the selected row. Layers blend in linear
+/// light, where a little goes a long way: 0.02 here looks like `wash(0.1)`.
+fn veil(alpha: f32) -> ui.Color { color(INK).with_alpha(alpha) }
+
+/// Text styles for this frame.
+@derive(Copy)
+struct Look {
+    title: ui.StyleId
+    body: ui.StyleId
+    muted: ui.StyleId
+    muted_end: ui.StyleId
+    small: ui.StyleId
+    small_end: ui.StyleId
+    danger: ui.StyleId
+    mono: ui.StyleId
+    heading: ui.StyleId
+}
+
+/// Space around the words of a tab or a borderless button. Rows of them start this much further out,
+/// so that the words line up with the text around them.
+const INSET: f32 = 8.0
+
+/// The height of one line of `body`-sized text.
+const LINE: f32 = 17.0
+const SMALL_LINE: f32 = 15.0
+
+fn text_style(size: f32, face: u8, align: ui.TextAlign, ink: u32) -> ui.Style {
+    ui.Style { font: ui.Font.aligned(size, face, align), color: .Some(color(ink)) }
+}
+
+fn Look.new(mut v: ui.View<Msg>) -> Look {
+    Look {
+        title: v.style(text_style(13.0, ui.FACE_MEDIUM, .Left, INK))
+        body: v.style(text_style(12.5, ui.FACE_REGULAR, .Left, INK))
+        muted: v.style(text_style(12.5, ui.FACE_REGULAR, .Left, MUTED))
+        muted_end: v.style(text_style(12.5, ui.FACE_REGULAR, .Right, MUTED))
+        small: v.style(text_style(11.5, ui.FACE_REGULAR, .Left, MUTED))
+        small_end: v.style(text_style(11.5, ui.FACE_REGULAR, .Right, MUTED))
+        danger: v.style(text_style(11.5, ui.FACE_REGULAR, .Left, DANGER))
+        mono: v.style(text_style(11.5, ui.FACE_MONO, .Left, MUTED))
+        heading: v.style(text_style(11.5, ui.FACE_MEDIUM, .Left, FAINT))
+    }
+}
+
+/// One line of text that ends in an ellipsis where it runs out of room.
+fn line(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, h: f32, style: ui.StyleId) {
+    v.text_box(key, text, w, .Fixed { pt: h }, style)
+}
+
+@derive(Copy, Eq)
+enum Tone { Primary, Plain, Quiet, Danger }
+
+fn button(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, move msg: Msg) {
+    let (bg, over, down, ink) = match tone {
+        .Primary => (color(ACCENT), ui.Color.over_srgb(color(ACCENT), color(0xffffff), 0.12), ui.Color.over_srgb(color(ACCENT), color(0x000000), 0.12), color(0x07201b))
+        .Plain => (wash(0.09), wash(0.14), wash(0.19), color(INK))
+        .Quiet => (ui.Color.clear(), wash(0.08), wash(0.13), color(MUTED))
+        .Danger => (ui.Color.over_srgb(color(PANEL), color(DANGER), 0.16), ui.Color.over_srgb(color(PANEL), color(DANGER), 0.26), ui.Color.over_srgb(color(PANEL), color(DANGER), 0.34), color(DANGER))
+    }
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
+        color: .Some(ink)
+        bg: .Some(bg)
+        hover_bg: .Some(over)
+        pressed_bg: .Some(down)
+        radius: 6.0
+        pad: ui.Insets.xy(if tone == .Quiet { INSET } else { 12.0 }, 6.0)
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, st, move msg)
+}
+
+/// A choice in a row of them, such as a tab.
+fn choice(mut v: ui.View<Msg>, key: str, label: str, chosen: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(12.5, if chosen { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center)
+        color: .Some(color(if chosen { INK } else { MUTED }))
+        bg: .Some(if chosen { wash(0.1) } else { ui.Color.clear() })
+        hover_bg: .Some(wash(if chosen { 0.1 } else { 0.05 }))
+        pressed_bg: .Some(wash(0.13))
+        radius: 6.0
+        pad: ui.Insets.xy(INSET, 5.0)
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 26.0 }, st, move msg)
+    v.describe_radio(chosen)
+}
+
+fn separator(mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(wash(0.07)) })
+    v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style: st })
+}
+
+/// A thin bar filled to `part` of `whole`, `width` points wide.
+fn bar(mut v: ui.View<Msg>, key: str, part: u64, whole: u64, width: f32, ink: u32) {
+    let ratio: f32 = if whole == 0 { 0.0 } else { (part.to_f64() / whole.to_f64()).to_f32() }
+    let track = v.style(ui.Style { bg: .Some(veil(0.022)), corners: .Capsule, clip_children: true })
+    let fill = v.style(ui.Style { bg: .Some(color(ink)), corners: .Capsule })
+    v.row(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 4.0 }, style: track }) { mut v =>
+        v.rect("fill", ui.Box { w: .Fixed { pt: width * ui.clamp01(ratio) }, h: .Fill, style: fill })
+    }
+    v.describe_range(ratio, 0.0, 1.0)
+}

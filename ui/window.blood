@@ -1,0 +1,233 @@
+/// The toolbar, the list of torrents and the bar at the bottom.
+namespace bloodrent.ui
+
+const SIDE: f32 = 16.0
+/// On a Mac the close, minimise and zoom buttons lie on the toolbar. They end 79 points in.
+const WINDOW_BUTTONS: f32 = 92.0
+
+pub fn draw(_id: ui.app.Main, s: State, mut v: ui.View<Msg>) {
+    let look = Look.new(mut v)
+    let root = v.style(ui.Style { bg: .Some(color(BG)) })
+    v.stack("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true }, .ChooseFiles)
+        v.key(.Escape, ui.Mods {}, .Dismiss)
+        v.key(.Up, ui.Mods {}, .Move { down: false })
+        v.key(.Down, ui.Mods {}, .Move { down: true })
+        if s.selected is .Some(_) {
+            v.key(.Space, ui.Mods {}, .ToggleSelected)
+            // The key labelled Delete on a Mac is Backspace.
+            v.key(.Backspace, ui.Mods {}, .AskRemoveSelected)
+            v.key(.Delete, ui.Mods {}, .AskRemoveSelected)
+        }
+        v.col("page", ui.Box { h: .Fill }) { mut v =>
+            toolbar(mut v, s, look)
+            separator(mut v, "under-toolbar")
+            if s.snap.torrents.is_empty() {
+                empty(mut v, look)
+            } else {
+                filters(mut v, s)
+                list(mut v, s, look)
+            }
+            if s.selected is .Some(id) && s.find(id) is .Some(t) { details(mut v, s, t, look) }
+            separator(mut v, "over-footer")
+            footer(mut v, s, look)
+        }
+        notices(mut v, s)
+        if s.removing is .Some(r) { removal_dialog(mut v, r, look) }
+    }
+}
+
+priv fn toolbar(mut v: ui.View<Msg>, s: State, look: Look) {
+    let left = if std.os.target() is .MacOs { WINDOW_BUTTONS } else { SIDE }
+    v.row("toolbar", ui.Box { h: .Fixed { pt: 52.0 }, gap: 10.0, align: .Center, pad: ui.Insets { left, top: 0.0, right: SIDE, bottom: 0.0 } }) { mut v =>
+        button(mut v, "add", "Add torrent…", .Primary, .ChooseFiles)
+        link_field(mut v, s)
+        button(mut v, "add-link", "Add link", .Plain, .AddLink)
+        speeds(mut v, "down", "↓", s.snap.down, look)
+        speeds(mut v, "up", "↑", s.snap.up, look)
+    }
+}
+
+priv fn link_field(mut v: ui.View<Msg>, s: State) {
+    let st = v.style(ui.Style {
+        bg: .Some(wash(0.05))
+        border_w: 1.0
+        border: .Some(wash(0.1))
+        radius: 6.0
+        // An empty field shows its label, in this colour.
+        color: .Some(color(if s.link.is_empty() { FAINT } else { INK }))
+        caret_ink: .Some(color(INK))
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        pad: ui.Insets.xy(10.0, 5.0)
+        focus_for: v.scope_id().child("link")
+    })
+    v.field("link", "Paste a magnet link", s.link, ui.FieldSpec { h: .Fixed { pt: 28.0 }, style: st }, { move text => Msg.Link(move text) })
+    v.on_key(.Enter, ui.Mods {}, .AddLink)
+}
+
+priv fn speeds(mut v: ui.View<Msg>, key: str, arrow: str, rate: u64, look: Look) {
+    line(mut v, key, "$arrow ${bloodrent.text.speed(rate)}", .Fixed { pt: 82.0 }, LINE, look.muted_end)
+}
+
+priv fn filters(mut v: ui.View<Msg>, s: State) {
+    v.row("filters", ui.Box { gap: 4.0, pad: ui.Insets { left: SIDE - INSET, top: 8.0, right: SIDE, bottom: 6.0 } }) { mut v =>
+        for f in [Filter.All, Filter.Downloading, Filter.Seeding, Filter.Paused] {
+            choice(mut v, f.label(), "${f.label()}  ${s.count(f)}", s.filter == f, .Show(f))
+        }
+    }
+}
+
+fn Filter.label(f: Filter) -> str {
+    match f {
+        .All => "All"
+        .Downloading => "Downloading"
+        .Seeding => "Seeding"
+        .Paused => "Paused"
+    }
+}
+
+priv fn list(mut v: ui.View<Msg>, s: State, look: Look) {
+    v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 8.0 } }) { mut v =>
+        let shown: u64 = 0
+        for t in s.snap.torrents {
+            if !s.filter.accepts(t.status) { continue }
+            torrent_row(mut v, t, s.selected == .Some(t.id), look)
+            shown += 1
+        }
+        if shown == 0 {
+            v.row("none", ui.Box { pad: ui.Insets.xy(8.0, 12.0) }) { mut v =>
+                v.text("text", "No torrents here.", look.muted)
+            }
+        }
+    }
+}
+
+priv const ICON: f32 = 28.0
+
+priv fn torrent_row(mut v: ui.View<Msg>, t: bloodrent.view.Torrent, selected: bool, look: Look) {
+    let st = v.style(ui.Style {
+        radius: 8.0
+        bg: .Some(if selected { ui.Color.over_srgb(color(BG), color(ACCENT), 0.15) } else { ui.Color.clear() })
+        hover_bg: .Some(if selected { ui.Color.over_srgb(color(BG), color(ACCENT), 0.18) } else { wash(0.04) })
+    })
+    v.row_ix(t.id, ui.Box { h: .Fixed { pt: 62.0 }, gap: 12.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: st }) { mut v =>
+        v.on_click(.Select(t.id))
+        let width = v.vp().w - 2.0 * 8.0 - 2.0 * 8.0 - ICON - 12.0
+        toggle_button(mut v, t)
+        v.col("text", ui.Box { gap: 5.0 }) { mut v =>
+            v.row("top", ui.Box { gap: 12.0 }) { mut v =>
+                line(mut v, "name", t.name, .Fill, LINE, look.title)
+                line(mut v, "speed", t.speed_text(), .Fixed { pt: 170.0 }, LINE, look.muted_end)
+            }
+            bar(mut v, "bar", t.done, t.size, width, t.bar_ink())
+            v.row("bottom", ui.Box { gap: 12.0 }) { mut v =>
+                line(mut v, "status", t.status_text(), .Fill, SMALL_LINE, if t.status == .Failed { look.danger } else { look.small })
+                line(mut v, "progress", t.progress_text(), .Fixed { pt: 170.0 }, SMALL_LINE, look.small_end)
+            }
+        }
+    }
+}
+
+priv fn toggle_button(mut v: ui.View<Msg>, t: bloodrent.view.Torrent) {
+    let stopped = t.status == .Paused || t.status == .Failed
+    let st = v.style(ui.Style { corners: .Circle, bg: .Some(veil(0.018)), hover_bg: .Some(veil(0.05)), pressed_bg: .Some(veil(0.08)) })
+    v.row("toggle", ui.Box { w: .Fixed { pt: ICON }, h: .Fixed { pt: ICON }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(.Toggle(t.id))
+        v.describe_click_label(if stopped { "Resume" } else { "Pause" })
+        v.system_symbol("icon", if stopped { "play.fill" } else { "pause.fill" }, 14.0, 11.0, 0, .Color { color: color(MUTED) })
+        v.decorative()
+    }
+}
+
+fn bloodrent.view.Torrent.bar_ink(t: bloodrent.view.Torrent) -> u32 {
+    match t.status {
+        .Failed => DANGER
+        .Paused | .Checking | .FetchingInfo => 0x6d757c
+        _ => ACCENT
+    }
+}
+
+/// What the torrent is doing, in one line.
+fn bloodrent.view.Torrent.status_text(t: bloodrent.view.Torrent) -> str {
+    let size = bloodrent.text.size(t.size)
+    let amount = if t.size > 0 && t.done >= t.size { size.clone() } else { "${bloodrent.text.size(t.done)} of $size" }
+    match t.status {
+        .Checking => "Checking the files on disk"
+        .FetchingInfo => if t.peers == 0 { "Looking for peers" } else { "Getting the file list from ${count(t.peers, "peer")}" }
+        .Downloading => if t.peers == 0 { "$amount · Looking for peers" } else { "$amount · ${count(t.peers, "peer")} (${count(t.seeds, "seed")})" }
+        .Seeding => if t.peers == 0 { "$amount · Seeding, nobody connected" } else { "$amount · Seeding to ${count(t.peers, "peer")}" }
+        .Paused => if t.size == 0 { "Paused" } else { "$amount · Paused" }
+        .Failed => if t.error.is_empty() { "Stopped by an error" } else { t.error.clone() }
+    }
+}
+
+fn count(n: u64, noun: str) -> str { if n == 1 { "1 $noun" } else { "$n ${noun}s" } }
+
+/// The current speeds, leaving out a direction that is idle.
+fn bloodrent.view.Torrent.speed_text(t: bloodrent.view.Torrent) -> str {
+    let down = if t.down > 0 { "↓ ${bloodrent.text.speed(t.down)}" } else { "" }
+    let up = if t.up > 0 { "↑ ${bloodrent.text.speed(t.up)}" } else { "" }
+    if down.is_empty() || up.is_empty() { "$down$up" } else { "$down   $up" }
+}
+
+fn bloodrent.view.Torrent.progress_text(t: bloodrent.view.Torrent) -> str {
+    if t.size == 0 { return "" }
+    if t.status == .Seeding { return "${bloodrent.text.size(t.uploaded)} uploaded" }
+    let done = bloodrent.text.percent(t.done, t.size)
+    if t.status == .Downloading && t.eta is .Some(left) { "$done · ${bloodrent.text.duration(left)} left" } else { done }
+}
+
+priv fn empty(mut v: ui.View<Msg>, look: Look) {
+    v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 8.0 }) { mut v =>
+        let big = v.style(text_style(17.0, ui.FACE_MEDIUM, .Center, INK))
+        let sub = v.style(text_style(13.0, ui.FACE_REGULAR, .Center, MUTED))
+        v.system_symbol("icon", "arrow.down.circle", 44.0, 36.0, 0, .Color { color: color(FAINT) })
+        v.decorative()
+        v.text("title", "No torrents yet", big)
+        v.text("text", "Open a .torrent file, or paste a magnet link above.", sub)
+        v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 6.0 })
+        button(mut v, "open", "Add torrent…", .Plain, .ChooseFiles)
+    }
+}
+
+priv fn footer(mut v: ui.View<Msg>, s: State, look: Look) {
+    v.row("footer", ui.Box { h: .Fixed { pt: 32.0 }, gap: 4.0, align: .Center, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+        let folder = "New downloads go to ${s.download_dir}"
+        // A long path gives way to the rest of the bar.
+        let room = v.vp().w - 2.0 * SIDE - 330.0
+        let wide = v.measure_text(folder, ui.Font.sized(11.5, ui.FACE_REGULAR)) + 2.0
+        line(mut v, "folder", folder, .Fixed { pt: std.num.min(wide, room) }, SMALL_LINE, look.small)
+        button(mut v, "change", "Change…", .Quiet, .ChooseFolder)
+        v.space()
+        line(mut v, "network", s.network_text(), .Hug, SMALL_LINE, look.small)
+    }
+}
+
+fn State.network_text(s: State) -> str {
+    let port = if s.snap.port == 0 { "Not accepting connections" } else { "Port ${s.snap.port}" }
+    if s.snap.dht_nodes == 0 { port } else { "$port · ${count(s.snap.dht_nodes, "DHT node")}" }
+}
+
+priv fn notices(mut v: ui.View<Msg>, s: State) {
+    if s.notices.is_empty() { return }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false })
+    let pill = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        bg: .Some(wash(0.16))
+        radius: 8.0
+        pad: ui.Insets.xy(14.0, 8.0)
+        shadow_blur: 18.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.35
+    })
+    let text = v.style(ui.Style { overlay: true, font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(color(INK)) })
+    v.col("notices", ui.Box { h: .Fill, align: .Center, justify: .End, gap: 6.0, style: layer, pad: ui.Insets { left: SIDE, top: 0.0, right: SIDE, bottom: 44.0 } }) { mut v =>
+        for i in 0..s.notices.len() {
+            v.row_ix(i, ui.Box { w: .Hug, style: pill }) { mut v =>
+                v.text("text", s.notices[i].text, text)
+                v.describe_live_polite()
+            }
+        }
+    }
+}

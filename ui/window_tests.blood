@@ -1,0 +1,311 @@
+namespace bloodrent.ui
+
+priv fn torrent(id: u64, status: bloodrent.view.Status) -> bloodrent.view.Torrent {
+    bloodrent.view.Torrent { id, name: "torrent $id", status, size: 1000, done: 400, path: "/dl/torrent $id" }
+}
+
+/// One torrent in each state but `Checking`, numbered from 1.
+priv fn sample() -> State {
+    let s = State.new("/dl")
+    s.receive(bloodrent.view.Snapshot {
+        torrents: [torrent(1, .Downloading), torrent(2, .Seeding), torrent(3, .Paused), torrent(4, .Failed), torrent(5, .FetchingInfo)]
+    })
+    s
+}
+
+/// The commands since the last call, in words.
+priv fn sent(mut s: State) -> str {
+    let out = ""
+    for c in s.outbox {
+        out.push(match c {
+            .Add { what, dir } => "add $what to $dir;"
+            .Pause(id) => "pause $id;"
+            .Resume(id) => "resume $id;"
+            .Remove { id, delete_files } => "remove $id $delete_files;"
+            .Recheck(id) => "recheck $id;"
+            .Select(id) => if id is .Some(n) { "select $n;" } else { "select none;" }
+            .Quit => "quit;"
+        })
+    }
+    s.outbox.clear()
+    out
+}
+
+/// The window with nobody watching: input goes through layout and hit testing as on screen.
+priv struct Rig { scene: ui.Scene<Msg>, shell: ui.FakeShell }
+
+priv fn Rig.open(s: State) -> Rig {
+    let r = Rig { scene: ui.Scene.open<Msg>(2048, 980.0, 640.0), shell: ui.FakeShell {} }
+    r.show(s)
+    r
+}
+
+priv fn Rig.show(mut r: Rig, s: State) {
+    r.scene.invalidate()
+    let _ = r.scene.step_with(s, mut r.shell, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
+}
+
+/// What one input is shown, and the messages it caused.
+priv struct Seen { state: State, caused: Vec<Msg> = [] }
+
+/// Sends one input and handles the messages it causes. `Scene.input_with` cannot call `on` itself,
+/// because `on` needs the desktop.
+priv fn Rig.input(mut r: Rig, mut s: State, input: ui.Input) needs { ui.desktop.Host } {
+    let seen = Seen { state: s.clone() }
+    r.scene.input_with(mut seen, input, { a, mut v => draw(ui.app.MAIN, a.state, mut v) }, { mut a, move m, move cmds =>
+        a.caused.push(move m)
+        cmds
+    })
+    let cmds = ui.Cmds.new<Msg>()
+    for m in seen.caused { on(mut s, m.clone(), mut cmds) }
+    r.show(s)
+}
+
+priv fn Rig.press(mut r: Rig, mut s: State, id: ui.Id) needs { ui.desktop.Host } { r.input(mut s, .Activate { id }) }
+
+priv fn Rig.key(mut r: Rig, mut s: State, key: ui.KeyIn) needs { ui.desktop.Host } { r.input(mut s, .Key { key }) }
+
+priv fn page() -> ui.Id { ui.key("root").child("page") }
+
+priv fn row_of(id: u64) -> ui.Id { page().child("list").index(id) }
+
+test "each action on a torrent sends its command" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        let r = Rig.open(s)
+        r.press(mut s, row_of(1))
+        assert sent(mut s) == "select 1;"
+        let head = page().child("details").child("head")
+        r.press(mut s, head.child("toggle"))
+        r.press(mut s, head.child("recheck"))
+        assert sent(mut s) == "pause 1;recheck 1;"
+        r.press(mut s, head.child("reveal"))
+        assert ui.desktop.MemoryDesktopCtrl.revealed_files() == ["/dl/torrent 1"]
+        r.press(mut s, row_of(3).child("toggle"))
+        r.press(mut s, row_of(4).child("toggle"))
+        assert sent(mut s) == "resume 3;resume 4;"
+        assert s.selected == .Some(1)
+    }
+}
+
+test "clicking the round button does not also select the row" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        let r = Rig.open(s)
+        let .Some(at) = r.scene.rect_of(row_of(2).child("toggle")) else { fail std.NotFound {} }
+        let (x, y) = (at.x + at.w / 2.0, at.y + at.h / 2.0)
+        r.input(mut s, .Down { x, y })
+        r.input(mut s, .Up { x, y })
+        assert sent(mut s) == "pause 2;"
+        r.input(mut s, .Down { x: x + 200.0, y })
+        r.input(mut s, .Up { x: x + 200.0, y })
+        assert sent(mut s) == "select 2;"
+    }
+}
+
+test "nothing is removed before the question is answered" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        let r = Rig.open(s)
+        r.press(mut s, row_of(2))
+        let _ = sent(mut s)
+        r.key(mut s, .Backspace)
+        assert s.removing is .Some(_) && sent(mut s) == ""
+        r.key(mut s, .Escape)
+        assert s.removing is .None && s.selected == .Some(2) && sent(mut s) == ""
+        r.key(mut s, .Backspace)
+        r.key(mut s, .Enter)
+        assert sent(mut s) == "remove 2 false;select none;"
+        assert s.selected is .None
+    }
+}
+
+test "the question keeps the keyboard to itself" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        let r = Rig.open(s)
+        r.press(mut s, row_of(2))
+        r.key(mut s, .Backspace)
+        let _ = sent(mut s)
+        r.key(mut s, .Space)
+        r.key(mut s, .Down)
+        r.key(mut s, .Backspace)
+        assert sent(mut s) == "" && s.removing is .Some(_)
+    }
+}
+
+test "Return on a focused button of the question presses that button" {
+    provide { ui.desktop.Host.Memory } {
+        let buttons = ui.key("root").child("removal").child("center").child("panel").child("buttons")
+        for (name, expected) in [("cancel", ""), ("keep", "remove 2 false;select none;"), ("delete", "remove 2 true;select none;")] {
+            let s = sample()
+            let r = Rig.open(s)
+            r.press(mut s, row_of(2))
+            r.key(mut s, .Backspace)
+            let _ = sent(mut s)
+            r.input(mut s, .Focus { id: buttons.child(name) })
+            r.key(mut s, .Enter)
+            assert sent(mut s) == expected && s.removing is .None
+        }
+    }
+}
+
+test "deleting files takes its own button" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        let r = Rig.open(s)
+        r.press(mut s, row_of(1))
+        r.press(mut s, page().child("details").child("head").child("remove"))
+        let _ = sent(mut s)
+        r.press(mut s, ui.key("root").child("removal").child("center").child("panel").child("buttons").child("delete"))
+        assert sent(mut s) == "remove 1 true;select none;"
+    }
+}
+
+test "the keyboard moves through the list, pauses and lets go" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        let r = Rig.open(s)
+        r.key(mut s, .Down)
+        r.key(mut s, .Down)
+        r.key(mut s, .Space)
+        r.key(mut s, .Up)
+        r.key(mut s, .Up)
+        r.key(mut s, .Escape)
+        assert sent(mut s) == "select 1;select 2;pause 2;select 1;select none;"
+    }
+}
+
+test "filters count and show the right torrents, and a hidden selection is dropped" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        assert s.count(.All) == 5 && s.count(.Downloading) == 3 && s.count(.Seeding) == 1 && s.count(.Paused) == 1
+        let r = Rig.open(s)
+        r.press(mut s, row_of(1))
+        r.press(mut s, page().child("filters").child("Seeding"))
+        assert sent(mut s) == "select 1;select none;"
+        assert r.scene.rect_of(row_of(1)) is .None
+        assert r.scene.rect_of(row_of(2)) is .Some(_)
+    }
+}
+
+test "a pasted magnet link is added with Return, and anything else is explained" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        let r = Rig.open(s)
+        let field = page().child("toolbar").child("link")
+        r.input(mut s, .Focus { id: field })
+        r.input(mut s, .Commit { text: "hello" })
+        r.key(mut s, .Enter)
+        assert sent(mut s) == "" && s.link == "hello"
+        assert s.notices.len() == 1 && s.notices[0].text.contains("not a magnet link")
+        s.link = ""
+        r.show(s)
+        r.input(mut s, .Commit { text: " magnet:?xt=urn:btih:abc" })
+        r.key(mut s, .Enter)
+        assert sent(mut s) == "add magnet:?xt=urn:btih:abc to /dl;"
+        assert s.link == ""
+    }
+}
+
+test "typing in the link field never reaches the list" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        let r = Rig.open(s)
+        r.press(mut s, row_of(1))
+        let _ = sent(mut s)
+        r.input(mut s, .Focus { id: page().child("toolbar").child("link") })
+        r.key(mut s, .Space)
+        r.key(mut s, .Backspace)
+        r.key(mut s, .Backspace)
+        assert sent(mut s) == "" && s.removing is .None
+    }
+}
+
+test "every chosen file is added to the chosen folder" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        let r = Rig.open(s)
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["/new"]))
+        r.press(mut s, page().child("footer").child("change"))
+        ui.desktop.MemoryDesktopCtrl.push_open_reply(.Some(["/a.torrent", "/b.torrent"]))
+        r.input(mut s, .Key { key: .Char { ch: 'o' }, mods: ui.Mods { cmd: true } })
+        assert sent(mut s) == "add /a.torrent to /new;add /b.torrent to /new;"
+        r.press(mut s, page().child("toolbar").child("add"))
+        assert sent(mut s) == ""
+        assert ui.desktop.MemoryDesktopCtrl.open_calls().len() == 3
+    }
+}
+
+test "a failing desktop is explained" {
+    provide { ui.desktop.Host.Memory } {
+        let s = sample()
+        let r = Rig.open(s)
+        ui.desktop.MemoryDesktopCtrl.set_next_error(.Some(.Failed { message: "no such file" }))
+        r.press(mut s, row_of(1))
+        r.press(mut s, page().child("details").child("head").child("reveal"))
+        assert s.notices.len() == 1 && s.notices[0].text == "Finder could not show it: no such file"
+    }
+}
+
+test "a torrent that disappears takes its selection, dialog and history along" {
+    let s = sample()
+    s.selected = .Some(1)
+    s.removing = .Some(Removal { id: 1, name: "x" })
+    s.receive(bloodrent.view.Snapshot { torrents: [torrent(2, .Seeding)] })
+    assert s.selected is .None && s.removing is .None
+    assert s.history.len() == 1 && s.history[0].id == 2
+    assert sent(mut s) == "select none;"
+}
+
+test "history covers a minute and notices go away" {
+    let s = sample()
+    s.receive(bloodrent.view.Snapshot { torrents: [torrent(1, .Downloading)], notices: ["Already in the list"] })
+    assert s.notices.len() == 1
+    for i in 0..200u64 {
+        let t = torrent(1, .Downloading)
+        t.down = i
+        s.receive(bloodrent.view.Snapshot { torrents: [move t] })
+    }
+    assert s.notices.is_empty()
+    assert s.history[0].down.len() == HISTORY && s.history[0].down[HISTORY - 1] == 199
+}
+
+test "status lines say what is going on" {
+    let t = torrent(1, .Downloading)
+    assert t.status_text() == "400 B of 1 kB · Looking for peers"
+    t.peers = 1
+    t.eta = .Some(90)
+    assert t.status_text() == "400 B of 1 kB · 1 peer (0 seeds)"
+    assert t.progress_text() == "40.0% · 1m 30s left"
+    t.status = .Failed
+    t.error = "The disk is full"
+    assert t.status_text() == "The disk is full" && t.progress_text() == "40.0%"
+    t.status = .Seeding
+    t.done = 1000
+    assert t.status_text() == "1 kB · Seeding to 1 peer"
+}
+
+test "every scene lays out cleanly at the smallest size" {
+    for tab in [Tab.Overview, Tab.Files, Tab.Peers, Tab.Trackers] {
+        let s = sample()
+        s.tab = tab
+        s.selected = .Some(1)
+        let long = ""
+        for _ in 0..60u64 { long.push("long name ") }
+        s.snap.torrents[0].name = long.clone()
+        s.snap.detail = .Some(bloodrent.view.Detail {
+            id: 1, hash: "ab", dir: long.clone(), piece_len: 1, pieces: 10, pieces_done: 4, map: [0, 255, 255, 9]
+            files: [bloodrent.view.File { path: long.clone(), size: 10, done: 1 }]
+            peers: [bloodrent.view.Peer { address: "1.2.3.4:5", client: long.clone(), permille: 10, down: 1, up: 1 }]
+            trackers: [bloodrent.view.Tracker { url: long.clone(), status: long.clone() }]
+        })
+        let scene = ui.Scene.open<Msg>(2048, MIN_W, MIN_H)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { s, mut v => draw(ui.app.MAIN, s, mut v) })
+        for id in [page().child("details").child("head").child("remove"), page().child("toolbar").child("up"), page().child("footer").child("network"), row_of(1).child("text").child("top").child("speed")] {
+            let .Some(at) = scene.rect_of(id) else { fail std.NotFound {} }
+            assert at.w > 0.0 && at.x + at.w <= MIN_W && at.y + at.h <= MIN_H
+        }
+    }
+}
