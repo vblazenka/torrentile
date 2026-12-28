@@ -181,12 +181,14 @@ fn Engine.on_block(mut e: Engine, p: u64, t: u64, b: bloodrent.wire.Block, data:
     let result = e.torrents[t].picker.receive(b, data, e.peers[p].serial)
     if result is .Unwanted { return true }
     e.torrents[t].downloaded += data.len()
-    if e.torrents[t].picker.is_endgame() || result is .Complete(_) { e.cancel_elsewhere(p, b) }
+    let shared = e.torrents[t].picker.is_endgame() || e.torrents[t].picker.is_urgent(b.piece.to_u64())
+    if shared || result is .Complete(_) { e.cancel_elsewhere(p, b) }
     if move result is .Complete(piece) { e.finish_piece(t, move piece) }
     true
 }
 
-/// In the endgame several peers were asked for the same block; the first answer is enough.
+/// In the endgame, or while a player waits, several peers were asked for the same block. The first answer
+/// is enough.
 fn Engine.cancel_elsewhere(mut e: Engine, p: u64, b: bloodrent.wire.Block) {
     for q in 0..e.peers.len() {
         if q == p || e.peers[q].dead || e.peers[q].torrent != e.peers[p].torrent || !e.peers[q].pending.contains(b) { continue }

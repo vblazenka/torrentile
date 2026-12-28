@@ -1,0 +1,364 @@
+/// Lets a player on this computer read a file while it downloads, over HTTP on 127.0.0.1.
+///
+/// Its connections live in the engine's loop like those of peers, so a read that waits for a piece holds
+/// up nothing else. What the players are about to read is downloaded first.
+///
+/// Every program and web page on this computer can connect here. So a request has to name the secret, and
+/// gets nothing but the video and audio files of torrents in the list.
+namespace bloodrent.engine
+
+const PLAYER_LISTENER: u64 = std.u64.MAX - 3
+/// Players open several connections for one file.
+const MAX_PLAYERS: u64 = 12
+/// What a player needs at once, and how far beyond that to download in order.
+const SOON: u64 = 2 * 1024 * 1024
+const AHEAD: u64 = 32 * 1024 * 1024
+/// Many formats keep their index at one of the file's ends, and players look there first.
+const EDGE: u64 = 2 * 1024 * 1024
+/// The most pieces to put in one stretch, since choosing blocks goes through them again and again.
+const MAX_STRETCH: u64 = 512
+/// Players close a connection and go on with another all the time. Until it is this long ago, the last one
+/// of a file still counts.
+const LINGER: u64 = 20 * SECOND
+
+/// What a player asked for and has not got yet.
+@derive(Copy)
+struct Reading {
+    torrent: u64
+    file: u64
+    /// The next byte to send and the end of the request, as bytes of the torrent.
+    at: u64
+    end: u64
+    /// Since when it waits for the piece at `at`, or 0.
+    waiting: u64 = 0
+}
+
+/// A connection from a player. It is good for one request.
+struct Player {
+    serial: u64
+    fd: i32
+    opened: u64
+    rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    tx: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// How far `rx` was searched for the end of the request.
+    scanned: u64 = 0
+    answered: bool = false
+    /// `.None` once everything is in `tx`.
+    reading: Option<Reading> = .None
+    /// The socket is full. Nothing is sent until the poller says there is room again.
+    awaiting_write: bool = false
+    dead: bool = false
+}
+
+@derive(Copy)
+struct Recent {
+    reading: Reading
+    until: u64
+}
+
+/// Starts to accept players. Nobody must be able to guess `secret`. Without a free port there is just
+/// nothing to play.
+pub fn Engine.serve_players(mut e: Engine, secret: str) needs { std.sys.Net, std.sys.Poll } {
+    let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) catch { std.sys.IoError { .. } => return }
+    let port = std.sys.Net.local_port(l) catch { std.sys.IoError { .. } => 0 }
+    let .Some(fd) = e.watch_socket(move l, PLAYER_LISTENER) else { return }
+    e.play_listener = .Some(fd)
+    e.play_port = port
+    e.play_secret = secret.clone()
+}
+
+/// Where a player finds a file, or nothing if it is no video or audio file.
+fn Engine.play_address(e: Engine, t: u64, file: u64) -> str {
+    let f = e.torrents[t].info.files[file]
+    if e.play_port == 0 || f.pad || f.len == 0 || bloodrent.media.type_of(f.path) is .None { return "" }
+    bloodrent.media.address(e.play_port, e.play_secret, e.torrents[t].id, file, f.path)
+}
+
+fn Engine.player_index(e: Engine, serial: u64) -> Option<u64> {
+    e.players.find_index({ p => p.serial == serial && !p.dead })
+}
+
+fn Engine.accept_players(mut e: Engine) needs { std.sys.Net, std.sys.Poll } {
+    let .Some(raw) = e.play_listener else { return }
+    while true {
+        let l = std.os.from_raw(raw)
+        let next = try std.sys.Net.accept_nonblocking(l)
+        let _ = std.os.into_raw(move l)
+        let .Ok(fd) = move next else { return }
+        if e.players.len() >= MAX_PLAYERS {
+            std.sys.Net.close_quiet(move fd)
+            continue
+        }
+        e.last_serial += 1
+        let serial = e.last_serial
+        if e.watch_socket(move fd, serial) is .Some(open) { e.players.push(Player { serial, fd: open, opened: e.now }) }
+    }
+}
+
+/// Closes the connection of player `q`. The entry goes at the end of the turn.
+fn Engine.close_player(mut e: Engine, q: u64) needs { std.sys.Net, std.sys.Poll } {
+    if e.players[q].dead { return }
+    e.players[q].dead = true
+    e.unwatch(e.players[q].fd)
+    std.sys.Net.close_quiet(std.os.from_raw(e.players[q].fd))
+    if e.players[q].reading is .Some(r) { e.remember(r) }
+}
+
+/// Keeps `r` in mind after its connection is done, unless the player reads elsewhere in the file by now.
+fn Engine.remember(mut e: Engine, r: Reading) {
+    e.recent.retain({ x => x.reading.torrent != r.torrent || x.reading.file != r.file })
+    for p in e.players {
+        if !p.dead && p.reading is .Some(x) && x.torrent == r.torrent && x.file == r.file { return }
+    }
+    e.recent.push(Recent { reading: Reading { waiting: 0, ..r }, until: e.now + LINGER })
+}
+
+fn Engine.close_players_of(mut e: Engine, id: u64) needs { std.sys.Net, std.sys.Poll } {
+    for q in 0..e.players.len() {
+        if e.players[q].reading is .Some(r) && r.torrent == id { e.close_player(q) }
+    }
+    e.recent.retain({ x => x.reading.torrent != id })
+}
+
+/// Stops accepting players and hangs up on those there are.
+fn Engine.dismiss_players(mut e: Engine) needs { std.sys.Net, std.sys.Poll } {
+    for q in 0..e.players.len() { e.close_player(q) }
+    e.players.clear()
+    if e.play_listener is .Some(fd) {
+        e.unwatch(fd)
+        std.sys.Net.close_quiet(std.os.from_raw(fd))
+    }
+    e.play_listener = .None
+    e.play_port = 0
+}
+
+fn Engine.on_player_ready(mut e: Engine, q: u64, ev: std.sys.PollEvent) needs { std.sys.Net, std.sys.Poll } {
+    if ev.writable && e.players[q].awaiting_write { e.watch_player(q, false) }
+    if !(ev.readable || ev.hangup || ev.error) { return }
+    let total: u64 = 0
+    while total < 65536 {
+        match read_some(e.players[q].fd, mut e.players[q].rx) {
+            .Moved(n) => { total += n }
+            .Blocked => break
+            .Ended => return e.close_player(q)
+        }
+    }
+    // Whatever comes after the request is of no interest.
+    if e.players[q].answered { e.players[q].rx.clear() } else { e.answer(q) }
+}
+
+fn Engine.watch_player(mut e: Engine, q: u64, writing: bool) needs { std.sys.Poll } {
+    let read = std.sys.Interest.of(.Readable)
+    let interest = if writing { read.with(.Writable) } else { read }
+    // Should this fail, the player hears nothing more and gives up by itself.
+    let _ = try std.sys.Poll.modify(mut e.poller, e.players[q].fd, std.sys.Token { raw: e.players[q].serial }, interest)
+    e.players[q].awaiting_write = writing
+}
+
+/// Answers the request of player `q` once all of it is here.
+fn Engine.answer(mut e: Engine, q: u64) {
+    let rx = std.mem.take(mut e.players[q].rx)
+    let scanned = e.players[q].scanned
+    let step = http.next_head(rx, mut scanned)
+    e.players[q].scanned = scanned
+    match step {
+        .More => { e.players[q].rx = move rx }
+        .Refused { status, .. } => e.refuse(q, status, "")
+        .Whole { head, .. } => e.respond(q, rx, head)
+    }
+}
+
+/// Answers without content. `range` goes into the header that tells a file's real size, if not empty.
+fn Engine.refuse(mut e: Engine, q: u64, status: u16, range: str) {
+    let w = http.begin_response(mut e.players[q].tx, status, [])
+    if !range.is_empty() { let _ = http.push_header(mut e.players[q].tx, w, "Content-Range", range) }
+    let _ = http.push_header(mut e.players[q].tx, w, "Content-Length", "0")
+    let _ = http.push_header(mut e.players[q].tx, w, "Connection", "close")
+    http.finish_headers(mut e.players[q].tx, move w)
+    e.players[q].answered = true
+}
+
+/// The value of a header, or nothing.
+priv fn header_of(rx: [u8], head: http.RequestHead, name: str) -> str {
+    let at = http.header(rx, head, name) catch { std.NotFound { .. } => return "" }
+    std.text.from_utf8_lossy(rx[at.off..at.off + at.len])
+}
+
+fn Engine.respond(mut e: Engine, q: u64, rx: [u8], head: http.RequestHead) {
+    if head.method != .Get && head.method != .Head { return e.refuse(q, 405, "") }
+    // A web page can point a name of its own at 127.0.0.1 and then read what it gets from there. The name
+    // it used gives it away.
+    if header_of(rx, head, "host") != "127.0.0.1:${e.play_port}" { return e.refuse(q, 403, "") }
+    let .Some((torrent, file)) = bloodrent.media.read_address(http.path(rx, head), e.play_secret) else { return e.refuse(q, 404, "") }
+    let .Some(t) = e.find(torrent) else { return e.refuse(q, 404, "") }
+    if file >= e.torrents[t].info.files.len() || e.play_address(t, file).is_empty() { return e.refuse(q, 404, "") }
+    let offset = e.torrents[t].info.files[file].offset
+    let size = e.torrents[t].info.files[file].len
+    // The hash stands for the contents, which therefore never change.
+    let etag = "\"${e.torrents[t].source.hash.hex()}-$file\""
+    let wanted = header_of(rx, head, "range")
+    let only_if = header_of(rx, head, "if-range")
+    if !only_if.is_empty() && !http.if_range_matches(only_if, .None, .Some(etag.clone())) { wanted = "" }
+    let range: Option<http.ByteRange> = match http.parse_byte_range(wanted, size) {
+        .Satisfied(r) => .Some(r)
+        .Unsatisfiable => return e.refuse(q, 416, "bytes */$size")
+        .None | .Ignore => .None
+    }
+    let asked = range ?? http.ByteRange { start: 0, end: size }
+    let at = offset + asked.start
+    let here = e.torrents[t].picker.have.has(at / e.torrents[t].info.piece_len)
+    let r = Reading { torrent, file, at, end: offset + asked.end, waiting: if here { 0 } else { std.num.max(e.now, 1) } }
+    if !here && !e.torrents[t].is_coming() { return e.refuse(q, 503, "") }
+    let kind = bloodrent.media.type_of(e.torrents[t].info.files[file].path) ?? ""
+    http.StaticReply.write_head(http.FileHead {
+        status: if range is .Some(_) { 206 } else { 200 }
+        content_type: kind, etag, last_modified: "", total_len: size, range
+        // The file is on this disk already. The browser needn't keep another copy.
+        cache_control: .Some("no-store")
+        nosniff: true, is_head: head.method == .Head
+    }, mut e.players[q].tx, [], true)
+    e.players[q].answered = true
+    if head.method == .Head { return }
+    e.players[q].reading = .Some(r)
+    e.recent.retain({ x => x.reading.torrent != torrent || x.reading.file != file })
+    if !here { e.redirect(t, r) }
+}
+
+/// Whether pieces that are missing may still arrive, or turn out to be on disk.
+fn Torrent.is_coming(t: Torrent) -> bool { t.can_transfer() || t.is_checking() }
+
+/// Sends player `q` what is there of what it asked for.
+fn Engine.feed(mut e: Engine, q: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let sent: u64 = 0
+    while !e.players[q].dead && e.players[q].answered && !e.players[q].awaiting_write {
+        e.load_media(q)
+        if e.players[q].dead { return }
+        if e.players[q].tx.is_empty() {
+            // Either that was all, or the next piece has yet to arrive.
+            if e.players[q].reading is .None { e.close_player(q) }
+            return
+        }
+        // Enough for one turn: come back after the others.
+        if sent >= 2 * SEND_BUFFER { return e.watch_player(q, true) }
+        match write_some(e.players[q].fd, e.players[q].tx) {
+            .Moved(n) => {
+                e.players[q].tx.consume(n)
+                sent += n
+            }
+            .Blocked => return e.watch_player(q, true)
+            .Ended => return e.close_player(q)
+        }
+    }
+}
+
+/// Reads verified data for player `q` from disk, as far as there is room and data.
+fn Engine.load_media(mut e: Engine, q: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let .Some(r) = e.players[q].reading else { return }
+    let .Some(t) = e.find(r.torrent) else { return e.close_player(q) }
+    let piece_len = e.torrents[t].info.piece_len
+    while r.at < r.end && e.players[q].tx.len() < SEND_BUFFER {
+        let piece = r.at / piece_len
+        if !e.torrents[t].picker.have.has(piece) {
+            // Paused or failed: the player should not wait for something that won't come.
+            if !e.torrents[t].is_coming() && e.players[q].tx.is_empty() { return e.close_player(q) }
+            if r.waiting == 0 { r.waiting = std.num.max(e.now, 1) }
+            break
+        }
+        let n = std.num.min(std.num.min((piece + 1) * piece_len, r.end) - r.at, 128 * 1024)
+        e.use_files(t)
+        if !e.torrents[t].read(r.at, n, mut e.players[q].tx) {
+            e.close_peers_of(r.torrent)
+            return e.close_player(q)
+        }
+        r.at += n
+        r.waiting = 0
+    }
+    e.players[q].reading = .Some(r)
+    if r.at >= r.end {
+        e.players[q].reading = .None
+        e.remember(r)
+    }
+}
+
+/// Once a second: hangs up on those who connect and then say nothing.
+fn Engine.tend_players(mut e: Engine) needs { std.sys.Net, std.sys.Poll } {
+    for q in 0..e.players.len() {
+        if !e.players[q].answered && e.now > e.players[q].opened + 10 * SECOND { e.close_player(q) }
+    }
+}
+
+/// Tells the pickers what the players will read next.
+fn Engine.hurry(mut e: Engine) {
+    let now = e.now
+    e.recent.retain({ x => x.until > now })
+    for t in 0..e.torrents.len() {
+        let readings = e.readings_of(t)
+        if !readings.is_empty() || !e.torrents[t].picker.urgent.is_empty() { e.torrents[t].picker.urgent = e.torrents[t].stretches(readings, now) }
+    }
+}
+
+/// Where players are reading torrent `t`, or were until lately. The newest come first, since a player that
+/// jumps opens a new connection and may leave the old one open.
+priv fn Engine.readings_of(e: Engine, t: u64) -> Vec<Reading> {
+    let out: Vec<Reading> = []
+    let id = e.torrents[t].id
+    for i in 0..e.players.len() {
+        let p = e.players[e.players.len() - 1 - i]
+        if !p.dead && p.reading is .Some(r) && r.torrent == id { out.push(r) }
+    }
+    for i in 0..e.recent.len() {
+        let r = e.recent[e.recent.len() - 1 - i].reading
+        if r.torrent == id && r.at < e.torrents[t].info.files[r.file].offset + e.torrents[t].info.files[r.file].len { out.push(r) }
+    }
+    out
+}
+
+/// The pieces that `readings` need, the most urgent first: those that hold up a player, what each will read
+/// next, the ends of the files, and then what comes later.
+priv fn Torrent.stretches(t: Torrent, readings: Vec<Reading>, now: u64) -> Vec<bloodrent.pieces.Stretch> {
+    let out: Vec<bloodrent.pieces.Stretch> = []
+    for r in readings {
+        if r.waiting != 0 { t.push_stretch(mut out, r.at, r.at + 1, r.file, now > r.waiting + 2 * SECOND) }
+    }
+    for r in readings { t.push_stretch(mut out, r.at, r.at + SOON, r.file, false) }
+    for r in readings {
+        let f = t.info.files[r.file]
+        t.push_stretch(mut out, f.offset, f.offset + EDGE, r.file, false)
+        t.push_stretch(mut out, f.offset + f.len - std.num.min(EDGE, f.len), f.offset + f.len, r.file, false)
+    }
+    for r in readings { t.push_stretch(mut out, r.at, r.at + AHEAD, r.file, false) }
+    out
+}
+
+/// Appends the pieces with the bytes from `from` to `to`, as far as they are in `file`.
+priv fn Torrent.push_stretch(t: Torrent, mut out: Vec<bloodrent.pieces.Stretch>, from: u64, to: u64, file: u64, late: bool) {
+    let end = std.num.min(to, t.info.files[file].offset + t.info.files[file].len)
+    if from >= end { return }
+    let first = from / t.info.piece_len
+    out.push(bloodrent.pieces.Stretch { from: first, to: std.num.min((end - 1) / t.info.piece_len + 1, first + MAX_STRETCH), late })
+}
+
+/// A player starts to read torrent `t` at a new place, `r`. Takes back what we asked peers for, unless it is
+/// needed there or holds up another player. Otherwise `r` would have to wait until all that has arrived.
+fn Engine.redirect(mut e: Engine, t: u64, r: Reading) {
+    e.hurry()
+    let id = e.torrents[t].id
+    let needed = e.torrents[t].stretches([Reading { waiting: 0, ..r }], e.now).slice(0, 1)
+    for x in e.readings_of(t) {
+        if x.waiting != 0 { e.torrents[t].push_stretch(mut needed, x.at, x.at + 1, x.file, false) }
+    }
+    for p in 0..e.peers.len() {
+        if e.peers[p].dead || e.peers[p].torrent != id || e.peers[p].phase != .Ready || e.peers[p].suspect { continue }
+        let keep: Vec<bloodrent.wire.Block> = []
+        for b in std.mem.take(mut e.peers[p].pending) {
+            if needed.find_index({ s => s.contains(b.piece.to_u64()) }) is .Some(_) {
+                keep.push(b)
+            } else {
+                bloodrent.wire.push_cancel(mut e.peers[p].tx, b)
+                e.torrents[t].picker.release(b)
+            }
+        }
+        e.peers[p].pending = move keep
+        e.request_blocks(p)
+    }
+}

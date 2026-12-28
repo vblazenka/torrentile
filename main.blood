@@ -129,8 +129,10 @@ fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 need
     std.sys.Fs.make_dir_all(wanted)?
     let dir = std.sys.Fs.resolve(wanted)?
     let seed = std.bytes.load_u64_le(std.sys.Random.bytes(8)?, 0)
+    let play_secret = ""
+    for b in std.sys.Random.bytes(16)? { std.text.push_hex_u64(mut play_secret, b.to_u64(), 2) }
     let session = bloodrent.session.Session.open()?
-    let network = bloodrent.session.Network { dht: options.dht, allow_private: options.private_trackers, descriptors: std.os.nofile_soft_limit() }
+    let network = bloodrent.session.Network { dht: options.dht, allow_private: options.private_trackers, play_secret, descriptors: std.os.nofile_soft_limit() }
     let claim = bloodrent.resume.claim(options.state)
     if claim.is_taken() {
         bloodrent.resume.release(move claim)
