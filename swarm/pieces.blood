@@ -240,7 +240,7 @@ priv fn Picker.pick_urgent(mut p: Picker, has: Bitfield, want: u64, pending: Vec
         let first = true
         for piece in s.from..std.num.min(s.to, p.have.len()) {
             if out.len() >= want { return }
-            if p.have.has(piece) { continue }
+            if p.have.has(piece) || !p.wants(piece) { continue }
             let late = s.late && first
             first = false
             if !has.has(piece) { continue }

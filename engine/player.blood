@@ -208,7 +208,7 @@ fn Engine.respond(mut e: Engine, q: u64, rx: [u8], head: http.RequestHead) {
     let at = offset + asked.start
     let here = e.torrents[t].picker.have.has(at / e.torrents[t].info.piece_len)
     let r = Reading { torrent, file, at, end: offset + asked.end, waiting: if here { 0 } else { std.num.max(e.now, 1) } }
-    if !here && !e.torrents[t].is_coming() { return e.refuse(q, 503, "") }
+    if !here && !e.torrents[t].is_coming(at / e.torrents[t].info.piece_len) { return e.refuse(q, 503, "") }
     let kind = bloodrent.media.type_of(e.torrents[t].info.files[file].path) ?? ""
     http.StaticReply.write_head(http.FileHead {
         status: if range is .Some(_) { 206 } else { 200 }
@@ -224,8 +224,8 @@ fn Engine.respond(mut e: Engine, q: u64, rx: [u8], head: http.RequestHead) {
     if !here { e.redirect(t, r) }
 }
 
-/// Whether pieces that are missing may still arrive, or turn out to be on disk.
-fn Torrent.is_coming(t: Torrent) -> bool { t.can_transfer() || t.is_checking() }
+/// Whether a piece that is missing may still arrive, or turn out to be on disk.
+fn Torrent.is_coming(t: Torrent, piece: u64) -> bool { t.is_checking() || t.can_transfer() && t.picker.wants(piece) }
 
 /// Sends player `q` what is there of what it asked for.
 fn Engine.feed(mut e: Engine, q: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
@@ -259,14 +259,20 @@ fn Engine.load_media(mut e: Engine, q: u64) needs { std.sys.Fs, std.sys.Net, std
     while r.at < r.end && e.players[q].tx.len() < SEND_BUFFER {
         let piece = r.at / piece_len
         if !e.torrents[t].picker.have.has(piece) {
-            // Paused or failed: the player should not wait for something that won't come.
-            if !e.torrents[t].is_coming() && e.players[q].tx.is_empty() { return e.close_player(q) }
+            // Paused, failed or left out: the player should not wait for something that won't come.
+            if !e.torrents[t].is_coming(piece) && e.players[q].tx.is_empty() { return e.close_player(q) }
             if r.waiting == 0 { r.waiting = std.num.max(e.now, 1) }
             break
         }
         let n = std.num.min(std.num.min((piece + 1) * piece_len, r.end) - r.at, 128 * 1024)
         e.use_files(t)
         if !e.torrents[t].read(r.at, n, mut e.players[q].tx) {
+            if e.torrents[t].error.is_empty() {
+                // The piece turned out to be missing, so it goes on above.
+                e.torrents[t].recall_candidates()
+                e.want_again(t)
+                continue
+            }
             e.close_peers_of(r.torrent)
             return e.close_player(q)
         }

@@ -34,6 +34,7 @@ Escape closes the details.
 Video and audio files have a Play button in the Files tab, which works while the download is still going on:
 what the player reads next is downloaded first, also when you jump ahead. It opens VLC or IINA if you have
 one of them, and otherwise your browser. Browsers play MP4, WebM, MP3 and a few more, but not MKV or AVI.
+Playing a file that isn't ticked ticks it.
 
 ## What it does
 
@@ -58,13 +59,12 @@ one of them, and otherwise your browser. Browsers play MP4, WebM, MP3 and a few 
   `--allow-private-trackers`
 - Speed limits, or a stop at a share ratio. A finished torrent is shared until you pause it or quit.
 - Open a link that you click within about 3 seconds of quitting, while it says goodbye to the trackers
+- Show a film in its own window, convert it for a player that can't read it, or add subtitles from a
+  separate file
 
 A piece can hold the end of one file and the start of the next. When you leave out one of the two, its
 share of such pieces goes to a `.parts` file beside the list of torrents, so that no unwanted file appears
 in your folder. A file that you leave out after some of it has arrived stays as it is.
-
-- Show a film in its own window, convert it for a player that can't read it, or add subtitles from a
-  separate file
 
 Your IP address is visible to trackers, the DHT and every peer, as with any BitTorrent client.
 
