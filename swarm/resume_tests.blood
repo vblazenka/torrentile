@@ -107,3 +107,20 @@ test "the download folder is remembered while it exists" {
         assert load_folder("/state") is .None
     }
 }
+
+test "a folder belongs to one program at a time" {
+    provide { std.sys.MemFs, std.sim.SimClockStore, std.sys.Clock.Live } {
+        let first = claim("/new/state")
+        assert first is .Mine(_)
+        let second = claim("/new/state")
+        assert second is .Taken
+        let other = claim("/other")
+        assert other is .Mine(_)
+        release(move other)
+        release(move second)
+        release(move first)
+        let again = claim("/new/state")
+        assert again is .Mine(_)
+        release(move again)
+    }
+}

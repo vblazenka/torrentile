@@ -126,6 +126,15 @@ fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 need
     let seed = std.bytes.load_u64_le(std.sys.Random.bytes(8)?, 0)
     let session = bloodrent.session.Session.open()?
     let network = bloodrent.session.Network { dht: options.dht, allow_private: options.private_trackers, descriptors: std.os.nofile_soft_limit() }
+    let claim = bloodrent.resume.claim(options.state)
+    if claim.is_taken() {
+        bloodrent.resume.release(move claim)
+        session.release()
+        std.sys.Stdio.eprintln("bloodrent: already running with the list in ${options.state}")
+        // Started from Finder or a browser, there is nobody to read that.
+        if options.window { bloodrent.opened.explain("bloodrent is already running", "Another copy uses the same list of torrents. Quit that one first, or add the torrent there.") }
+        return 1
+    }
     scope {
         let engine = fork { session.run_engine(options.state, seed, network) }
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -134,6 +143,8 @@ fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 need
         if options.window { show_window(session, options.state, dir, move script) } else { show_progress(session, options.seed) }
         session.send(.Quit)
         std.tasks.Task.join_ok(move engine)
+        // Everything is saved. The next start needn't wait for the trackers.
+        bloodrent.resume.release(move claim)
         // Tell the trackers we left, but don't keep the user waiting for a slow one.
         let patience = std.sys.Clock.now() + 3 * bloodrent.engine.SECOND
         while session.is_working() && std.sys.Clock.now() < patience { std.sys.Clock.sleep(std.time.millis(20)) }
