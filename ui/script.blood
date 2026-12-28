@@ -1,0 +1,118 @@
+/// Presses buttons by the clock, to try the real window, engine and disk with nobody at the mouse.
+namespace bloodrent.ui
+
+/// One action per line, after the second it happens at. Blank lines and lines from `#` are skipped.
+///
+///     3 select 1        the first torrent in the list
+///     5 tab Peers       Overview, Files, Peers or Trackers
+///     7 filter Paused   All, Downloading, Seeding or Paused
+///     8 link magnet:?…  types the link and adds it
+///     9 toggle          pauses or resumes the selected torrent
+///     9 recheck         checks its files
+///     9 ask-remove      opens the question; then `remove`, `delete` (the files too) or `dismiss`
+///     20 quit
+pub struct Script {
+    priv steps: Vec<Step> = []
+    priv ticks: i64 = 0
+}
+
+priv struct Step { at_ms: i64, act: Act }
+
+priv enum Act {
+    /// The row in the list, from 0.
+    Select(u64)
+    Open(Tab)
+    Show(Filter)
+    Link(str)
+    Toggle
+    Recheck
+    AskRemove
+    Remove { delete_files: bool }
+    Dismiss
+    Quit
+}
+
+@derive(Copy)
+pub struct BadScript { pub line: u64 }
+
+pub fn Script.new() -> Script { Script {} }
+
+pub fn Script.parse(text: str) -> Script fails { BadScript } {
+    let script = Script {}
+    let line: u64 = 0
+    for raw in std.text.lines(text) {
+        line += 1
+        let words = std.text.split_whitespace(raw)
+        if words.is_empty() || words[0].starts_with("#") { continue }
+        let at = std.num.parse_u64(words[0]) catch { _ => fail BadScript { line } }
+        if words.len() < 2 || words.len() > 3 || at > 3600 { fail BadScript { line } }
+        let .Some(act) = act_of(words[1], if words.len() == 3 { words[2].clone() } else { "" }) else { fail BadScript { line } }
+        script.steps.push(Step { at_ms: at.to_i64() * 1000, act: move act })
+    }
+    script
+}
+
+priv fn act_of(name: str, value: str) -> Option<Act> {
+    match name {
+        "select" => {
+            let row = std.num.parse_u64(value) ?? 0
+            return if row > 0 { .Some(.Select(row - 1)) } else { .None }
+        }
+        "tab" => {
+            for t in [Tab.Overview, Tab.Files, Tab.Peers, Tab.Trackers] {
+                if t.label() == value { return .Some(.Open(t)) }
+            }
+            return .None
+        }
+        "filter" => {
+            for f in [Filter.All, Filter.Downloading, Filter.Seeding, Filter.Paused] {
+                if f.label() == value { return .Some(.Show(f)) }
+            }
+            return .None
+        }
+        "link" => return if value.is_empty() { .None } else { .Some(.Link(value.clone())) }
+        _ => {}
+    }
+    if !value.is_empty() { return .None }
+    match name {
+        "toggle" => .Some(.Toggle)
+        "recheck" => .Some(.Recheck)
+        "ask-remove" => .Some(.AskRemove)
+        "remove" => .Some(.Remove { delete_files: false })
+        "delete" => .Some(.Remove { delete_files: true })
+        "dismiss" => .Some(.Dismiss)
+        "quit" => .Some(.Quit)
+        _ => .None
+    }
+}
+
+/// Does what is due. Call it once on every `Msg.Tick`, after `State.receive`.
+pub fn State.run_script(mut s: State, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host } {
+    s.script.ticks += 1
+    let now = s.script.ticks * TICK_MS
+    for step in move std.mem.take(mut s.script.steps) {
+        if step.at_ms <= now { s.act(step.act, mut cmds) } else { s.script.steps.push(move step) }
+    }
+}
+
+/// Sends the messages that a person's clicks would.
+priv fn State.act(mut s: State, act: Act, mut cmds: ui.Cmds<Msg>) needs { ui.desktop.Host } {
+    match act {
+        .Select(row) => if row < s.snap.torrents.len() {
+            let id = s.snap.torrents[row].id
+            on(mut s, .Select(id), mut cmds)
+        }
+        .Open(t) => on(mut s, .Open(t), mut cmds)
+        .Show(f) => on(mut s, .Show(f), mut cmds)
+        .Link(text) => {
+            on(mut s, .Link(text.clone()), mut cmds)
+            on(mut s, .AddLink, mut cmds)
+        }
+        .Toggle => on(mut s, .ToggleSelected, mut cmds)
+        .Recheck => if s.selected is .Some(id) { on(mut s, .Recheck(id), mut cmds) }
+        .AskRemove => on(mut s, .AskRemoveSelected, mut cmds)
+        .Remove { delete_files } => on(mut s, .Remove { delete_files }, mut cmds)
+        .Dismiss => on(mut s, .Dismiss, mut cmds)
+        .Quit => cmds.quit()
+    }
+}

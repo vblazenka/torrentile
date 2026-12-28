@@ -70,6 +70,7 @@ pub struct State {
     pub removing: Option<Removal> = .None
     pub notices: Vec<Notice> = []
     pub history: Vec<History> = []
+    pub script: Script = Script.new()
 }
 
 pub fn State.new(download_dir: str) -> State {

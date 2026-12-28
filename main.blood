@@ -13,6 +13,7 @@ const HELP: str = """
       --no-dht         find peers only through trackers and other peers
       --allow-private-trackers
                        also use HTTP trackers on your own network
+      --script FILE    press buttons by the clock, for testing (see ui/script.blood)
       --help           show this text
     """
 
@@ -32,6 +33,8 @@ struct Options {
     dht: bool = true
     /// Off by default, so that a torrent can't make us send requests to devices on the user's network.
     private_trackers: bool = false
+    /// A file for `bloodrent.ui.Script`.
+    script: Option<str> = .None
     help: bool = false
     add: Vec<str> = []
 }
@@ -60,6 +63,7 @@ fn parse_options(args: Vec<str>, home: str) -> Options fails { BadUsage } {
             match a {
                 "--dir" => { o.dir = .Some(move value) }
                 "--state" => { o.state = move value }
+                "--script" => { o.script = .Some(move value) }
                 // For the window library.
                 "--headless-render" | "--frames" => {}
                 _ => fail BadUsage { message: "unknown option $a" }
@@ -84,9 +88,10 @@ pub fn main() -> u8 {
             say(HELP)
             return 0
         }
+        let script = load_script(options.script) catch { BadUsage { message } => return explain_usage(message) }
         // Most trackers still use plain HTTP.
         provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: options.private_trackers }) } {
-            run(options, home) catch {
+            run(options, home, move script) catch {
                 std.sys.IoError { kind, path } => {
                     std.sys.Stdio.eprintln("bloodrent: $path: ${kind.message()}")
                     1
@@ -105,7 +110,13 @@ fn explain_usage(message: str) -> u8 needs { std.sys.Stdio } {
     2
 }
 
-fn run(options: Options, home: str) -> u8 needs { bloodrent.engine.Names, http.Client, ui.WindowHost, ui.desktop.Host, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+fn load_script(path: Option<str>) -> bloodrent.ui.Script needs { std.sys.Fs } fails { BadUsage } {
+    let .Some(p) = path else { return bloodrent.ui.Script.new() }
+    let text = std.sys.Fs.read_text(p) catch { _ => fail BadUsage { message: "cannot read the script $p" } }
+    bloodrent.ui.Script.parse(text) catch { bloodrent.ui.BadScript { line } => fail BadUsage { message: "line $line of $p makes no sense" } }
+}
+
+fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 needs { bloodrent.engine.Names, http.Client, ui.WindowHost, ui.desktop.Host, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
     // A peer that hangs up must not end the program.
     std.sys.Process.ignore_sigpipe()
     let wanted = options.dir ?? bloodrent.resume.load_folder(options.state) ?? std.path.join(home, "Downloads")
@@ -118,7 +129,7 @@ fn run(options: Options, home: str) -> u8 needs { bloodrent.engine.Names, http.C
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..WORKERS { workers.push_linear(fork { session.run_jobs() }) }
         for what in options.add { session.send(.Add { what: absolute(what), dir: dir.clone() }) }
-        if options.window { show_window(session, options.state, dir) } else { show_progress(session, options.seed) }
+        if options.window { show_window(session, options.state, dir, move script) } else { show_progress(session, options.seed) }
         session.send(.Quit)
         std.tasks.Task.join_ok(move engine)
         // Tell the trackers we left, but don't keep the user waiting for a slow one.
@@ -138,10 +149,11 @@ fn absolute(what: str) -> str needs { std.sys.Fs } {
 }
 
 /// Runs the window until the user closes it.
-fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str) needs { std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
+fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, move script: bloodrent.ui.Script) needs { std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
     let runner = ui.app.Runner.open<ui.app.Main, bloodrent.ui.Msg>()
     defer runner.close()
     let state = bloodrent.ui.State.new(dir)
+    state.script = move script
     // The first report comes within milliseconds. Without it the window would open with an empty list.
     let patience = std.sys.Clock.now() + bloodrent.engine.SECOND
     while std.sys.Clock.now() < patience {
@@ -158,6 +170,7 @@ fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str) nee
         if tick {
             // Nothing new: the same again, but its messages were already shown.
             s.receive(session.latest() ?? bloodrent.view.Snapshot { notices: [], ..std.mem.take(mut s.snap) })
+            s.run_script(mut cmds)
         }
         if s.download_dir != folder {
             bloodrent.resume.save_folder(state_dir, s.download_dir) catch { e => s.notify("The folder will be forgotten when you quit: ${e.kind.message()}") }
