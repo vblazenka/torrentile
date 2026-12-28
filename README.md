@@ -41,6 +41,7 @@ Escape closes the details.
   you share less. Forward the port shown at the bottom right if you can.
 - Accept connections over IPv6
 - WebTorrent (`wss://`) trackers, or HTTPS trackers that lack TLS 1.3
+- HTTP trackers on your own network, unless started with `--allow-private-trackers`
 - Speed limits, choosing single files of a torrent, or a stop at a share ratio. A finished torrent is
   shared until you pause it or quit.
 - Opening `.torrent` files or magnet links from Finder or a browser; use the window
@@ -52,18 +53,23 @@ Your IP address is visible to trackers, the DHT and every peer, as with any BitT
 | Folder | Contents |
 | --- | --- |
 | `proto/` | The formats: bencode, torrent files, magnet links, peer messages |
+| `text/` | Sizes, speeds and untrusted names as text, for every other folder |
 | `swarm/` | The parts of an engine: choosing pieces, files on disk, trackers, the DHT, saved state |
 | `engine/` | The engine, which joins those parts. One thread, no waiting on anything but the poller |
 | `ui/` | The window |
 | `session.blood` | Runs the engine and its helper threads beside the window |
 | `main.blood` | Options and start-up |
+| `tests/` | Tests from outside: an independent swarm, and a tour of the window |
 
 The window and the engine share only the types in `swarm/view.blood`: the window sends commands, the
 engine publishes snapshots.
 
 ```sh
-blood check
-blood test
+git config core.hooksPath .githooks   # once per clone: checks every commit
+blood check && blood lint && blood test
+tests/swarm/run.sh                    # against a separate BitTorrent client and tracker in Python
+tests/window/run.sh                   # opens the window, presses its buttons and takes screenshots
 ```
 
-The engine's tests run whole swarms on a simulated network, clock and disk.
+The engine's own tests run whole swarms on a simulated network, clock and disk. The two scripts use the
+real ones, but stay on this computer.
