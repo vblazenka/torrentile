@@ -377,8 +377,14 @@ fn Engine.load_blocks(mut e: Engine, p: u64) needs { std.sys.Fs, std.sys.Net, st
     let .Some(t) = e.find(e.peers[p].torrent) else { return }
     while e.peers[p].tx.len() < SEND_BUFFER && !e.peers[p].asked.is_empty() {
         let .Some(b) = e.peers[p].asked.try_remove(0) else { return }
+        // It may be gone since the peer asked.
+        if !e.torrents[t].picker.have.has(b.piece.to_u64()) { continue }
         e.use_files(t)
-        if !e.torrents[t].read_block(b, mut e.peers[p].tx) { return e.close_peers_of(e.torrents[t].id) }
+        if !e.torrents[t].read_block(b, mut e.peers[p].tx) {
+            if !e.torrents[t].error.is_empty() { return e.close_peers_of(e.torrents[t].id) }
+            e.torrents[t].recall_candidates()
+            return e.want_again(t)
+        }
         let n = b.len.to_u64()
         e.peers[p].up.add(n)
         e.torrents[t].up.add(n)

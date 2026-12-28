@@ -41,6 +41,7 @@ pub fn encode(r: Record) -> Vec<u8> {
             .Chosen => 'c'
             .Kept => 'k'
             .Aside => 'a'
+            .Due => 'd'
         })
     }
     bloodrent.bencode.push_str(mut out, "files")
@@ -135,6 +136,7 @@ pub fn decode(bytes: [u8]) -> Record fails { Error } {
             'c' => .Chosen
             'k' => .Kept
             'a' => .Aside
+            'd' => .Due
             _ => fail Error {}
         })
     }

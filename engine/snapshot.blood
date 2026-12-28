@@ -72,9 +72,9 @@ fn Engine.detail(e: Engine, t: u64) -> bloodrent.view.Detail {
         if f.pad { continue }
         let place = x.store.place(i)
         files.push(bloodrent.view.File {
-            index: i, chosen: place == .Chosen, path: bloodrent.text.printable(f.path, 500), size: f.len
+            index: i, chosen: place.is_chosen(), path: bloodrent.text.printable(f.path, 500), size: f.len
             // What is in the side file is not in the user's folder.
-            done: if place == .Aside { 0 } else { x.done_between(f.offset, f.offset + f.len) }
+            done: if place == .Aside || place == .Due { 0 } else { x.done_between(f.offset, f.offset + f.len) }
         })
     }
     let peers: Vec<bloodrent.view.Peer> = []
@@ -115,7 +115,7 @@ fn Torrent.chosen_bytes(t: Torrent) -> (u64, u64) {
     let done: u64 = 0
     for i in 0..t.info.files.len() {
         let f = t.info.files[i]
-        if f.pad || t.store.place(i) != .Chosen { continue }
+        if f.pad || !t.store.place(i).is_chosen() { continue }
         size += f.len
         done += t.done_between(f.offset, f.offset + f.len)
     }

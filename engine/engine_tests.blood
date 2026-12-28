@@ -482,3 +482,153 @@ test "files left out while the disk is checked are sorted out when that is done"
         a.shut_down()
     }
 }
+
+/// A seeder of two files, `t/a` with `first` bytes and `t/sub/b`, and an engine with the same torrent that
+/// knows the seeder. The simulated disk and network must be provided.
+priv fn seeder_and_leecher(data: Vec<u8>, first: u64) -> (Engine, Engine) needs { Names, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    plant(data, 32768, first)?
+    let a = open_engine("a", 1)?
+    let b = open_engine("b", 2)?
+    a.handle(.Add { what: "/t.torrent", dir: "/seed" })
+    while status_of(a) == .Checking { a.step(0) }
+    b.handle(.Add { what: "/t.torrent", dir: "/dl" })
+    b.torrents[0].add_candidate(std.sys.SocketAddr.localhost(a.port))
+    (a, b)
+}
+
+/// Starts engine "b" again with what it saved.
+priv fn reopen(seed: u64) -> Engine needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let e = open_engine("b", seed)?
+    for r in bloodrent.resume.load_all("/state/b") { e.restore(r.clone()) }
+    e
+}
+
+test "a file chosen during a check keeps what the side file has of it, even after a restart" {
+    for restart in [false, true] {
+        provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+            let data = std.rand.stream_bytes(11, 900_000)
+            let (a, b) = seeder_and_leecher(data, 400_001)?
+            let id = b.torrents[0].id
+            b.handle(.Choose { id, file: .Some(1), chosen: false })
+            run_until_seeding(mut a, mut b, 60)
+            assert b.torrents[0].picker.have.count() == 13
+            b.handle(.Pause(id))
+            b.handle(.Recheck(id))
+            b.handle(.Choose { id, file: .Some(1), chosen: true })
+            b.handle(.Select(.Some(id)))
+            assert status_of(b) == .Checking && b.snapshot().detail is .Some(d) && d.files[1].chosen
+            if restart {
+                b.shut_down()
+                b = reopen(3)?
+                b.torrents[0].add_candidate(std.sys.SocketAddr.localhost(a.port))
+                b.handle(.Recheck(b.torrents[0].id))
+            }
+            while status_of(b) == .Checking { b.step(0) }
+            assert b.torrents[0].picker.have.count() == 13 && b.torrents[0].store.places.is_empty()
+            b.handle(.Resume(b.torrents[0].id))
+            run_until_seeding(mut a, mut b, 60)
+            assert std.sys.Fs.read("/dl/t/sub/b")? == data.slice(400_001, 900_000)
+            assert !std.sys.Fs.exists(bloodrent.resume.side_file("/state/b", b.torrents[0].source.hash))?
+            a.shut_down()
+            b.shut_down()
+        }
+    }
+}
+
+test "a disk that is away for a while costs nothing, not even of files that were left out" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let (a, b) = seeder_and_leecher(std.rand.stream_bytes(12, 900_000), 400_001)?
+        run_until_seeding(mut a, mut b, 60)
+        let id = b.torrents[0].id
+        b.handle(.Choose { id, file: .Some(1), chosen: false })
+        b.handle(.Pause(id))
+        b.shut_down()
+        std.sys.Fs.rename("/dl", "/away")?
+        // Twice, since what the first start saves must not mislead the second.
+        for seed in 3..5u64 {
+            let c = reopen(seed)?
+            assert c.torrents[0].picker.have.count() == 0
+            c.handle(.Recheck(c.torrents[0].id))
+            while status_of(c) == .Checking { c.step(0) }
+            c.shut_down()
+        }
+        std.sys.Fs.rename("/away", "/dl")?
+        let d = reopen(5)?
+        d.handle(.Recheck(d.torrents[0].id))
+        while status_of(d) == .Checking { d.step(0) }
+        assert d.torrents[0].picker.have.is_full() && d.torrents[0].store.places == [bloodrent.store.Place.Chosen, .Kept]
+        a.shut_down()
+        d.shut_down()
+    }
+}
+
+test "what is left of a file can be deleted by hand, and the file chosen again later" {
+    for restart in [false, true] {
+        provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+            let data = std.rand.stream_bytes(14, 3_000_000)
+            let (a, b) = seeder_and_leecher(data, 1_000_001)?
+            while b.torrents[0].picker.have.count() < 60 {
+                a.step(5_000_000)
+                b.step(5_000_000)
+            }
+            let id = b.torrents[0].id
+            b.handle(.Choose { id, file: .Some(1), chosen: false })
+            assert b.torrents[0].store.places == [bloodrent.store.Place.Chosen, .Kept]
+            std.sys.Fs.remove("/dl/t/sub/b")?
+            if restart {
+                b.shut_down()
+                b = reopen(3)?
+                b.torrents[0].add_candidate(std.sys.SocketAddr.localhost(a.port))
+                while status_of(b) == .Checking { b.step(0) }
+                assert b.torrents[0].store.places == [bloodrent.store.Place.Chosen, .Aside]
+            }
+            b.handle(.Choose { id: b.torrents[0].id, file: .Some(1), chosen: true })
+            run_until_seeding(mut a, mut b, 60)
+            assert std.sys.Fs.read("/dl/t/sub/b")? == data.slice(1_000_001, 3_000_000)
+            assert std.sys.Fs.read("/dl/t/a")? == data.slice(0, 1_000_001)
+            a.shut_down()
+            b.shut_down()
+        }
+    }
+}
+
+test "a deleted leftover does not stop the torrent when someone asks for a piece of it" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let data = std.rand.stream_bytes(15, 900_000)
+        let (a, b) = seeder_and_leecher(data, 400_001)?
+        run_until_seeding(mut a, mut b, 60)
+        let id = b.torrents[0].id
+        b.handle(.Choose { id, file: .Some(1), chosen: false })
+        std.sys.Fs.remove("/dl/t/sub/b")?
+        let block = std.bytes.Bytes.new()
+        assert !b.torrents[0].read_block(bloodrent.wire.Block { piece: 12, begin: 0, len: 16384 }, mut block) && block.is_empty()
+        // The piece that both files share is fetched again, and the file stays away.
+        assert status_of(b) == .Downloading && b.torrents[0].picker.have.count() == 12
+        b.torrents[0].add_candidate(std.sys.SocketAddr.localhost(a.port))
+        b.torrents[0].recall_candidates()
+        run_until_seeding(mut a, mut b, 60)
+        assert b.torrents[0].picker.have.count() == 13 && !std.sys.Fs.exists("/dl/t/sub/b")?
+        assert b.torrents[0].read_block(bloodrent.wire.Block { piece: 12, begin: 0, len: 16384 }, mut block)
+        a.shut_down()
+        b.shut_down()
+    }
+}
+
+test "the side file goes only after the new choice is saved" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let (a, b) = seeder_and_leecher(std.rand.stream_bytes(13, 900_000), 400_001)?
+        b.handle(.Choose { id: b.torrents[0].id, file: .Some(1), chosen: false })
+        run_until_seeding(mut a, mut b, 60)
+        let side = bloodrent.resume.side_file("/state/b", b.torrents[0].source.hash)
+        assert b.torrents[0].choose(.Some(1), true) && std.sys.Fs.exists(side)?
+        // A crash here leaves the old choice, and everything it needs.
+        let c = reopen(3)?
+        while status_of(c) == .Checking { c.step(0) }
+        assert c.torrents[0].picker.have.count() == 13
+        b.save(0)
+        assert !std.sys.Fs.exists(side)?
+        a.shut_down()
+        b.shut_down()
+        c.shut_down()
+    }
+}
