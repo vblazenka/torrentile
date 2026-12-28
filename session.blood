@@ -69,6 +69,8 @@ pub struct Network {
     pub dht: bool
     /// Contact trackers and peers on the user's own network, whoever names them.
     pub allow_private: bool
+    /// How many descriptors the program may have open.
+    pub descriptors: u64
 }
 
 /// The engine's thread; run it once. Returns after `Command.Quit`, when everything is saved.
@@ -76,6 +78,7 @@ pub fn Session.run_engine(s: Session, state_dir: str, seed: u64, network: Networ
     let poller = s.poller.recv() catch { std.sync.ChannelClosed { .. } => return }
     let e = bloodrent.engine.Engine.open(state_dir, move poller, seed, PORTS)
     e.allow_private = network.allow_private
+    e.limit_descriptors(network.descriptors)
     if network.dht { e.join_dht(bloodrent.resume.load_nodes(state_dir)) }
     for r in bloodrent.resume.load_all(state_dir) { e.restore(r.clone()) }
     let next_publish: u64 = 0

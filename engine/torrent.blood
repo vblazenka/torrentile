@@ -135,6 +135,7 @@ priv fn same_stamps(a: Vec<bloodrent.store.Stamp>, b: Vec<bloodrent.store.Stamp>
 
 pub fn Torrent.create_empty_files(mut t: Torrent) needs { std.sys.Fs } {
     if t.known { t.store.create_empty(t.info) catch { e => t.stop(e, "create") } }
+    t.store.close()
 }
 
 /// Stops the torrent because of a disk error.

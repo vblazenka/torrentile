@@ -2,7 +2,7 @@
 namespace bloodrent.store
 
 /// How many files stay open at once. Torrents can hold thousands, and a process may not.
-const MAX_OPEN: u64 = 16
+const MAX_OPEN: u64 = 8
 
 @derive(Copy)
 priv struct OpenFile {

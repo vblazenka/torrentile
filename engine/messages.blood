@@ -200,6 +200,7 @@ fn Engine.finish_piece(mut e: Engine, t: u64, move piece: bloodrent.pieces.Parti
     if !e.torrents[t].info.verify(piece.piece, piece.data) { return e.blame(t, piece.senders) }
     if piece.senders.len() == 1 && e.peer_index(piece.senders[0]) is .Some(q) { e.peers[q].suspect = false }
     let id = e.torrents[t].id
+    e.use_files(t)
     if !e.torrents[t].write_piece(piece.piece, piece.data) { return e.close_peers_of(id) }
     let complete = e.torrents[t].is_complete()
     for q in 0..e.peers.len() {

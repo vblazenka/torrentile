@@ -8,6 +8,12 @@ pub const SECOND: u64 = 1_000_000_000
 
 const MAX_PEERS: u64 = 200
 const MAX_PEERS_PER_TORRENT: u64 = 60
+/// Connections that one address may open to us. Several people can share one, but it must not take all.
+const MAX_PER_HOST: u64 = 4
+/// Torrents whose files stay open at once.
+const MAX_STORES: u64 = 6
+/// Descriptors kept for files, trackers, the window and the system.
+const OTHER_DESCRIPTORS: u64 = 96
 /// Connections being opened at once. Home routers drop packets when there are too many.
 const MAX_CONNECTING: u64 = 40
 const LISTENER: u64 = std.u64.MAX - 1
@@ -56,6 +62,9 @@ pub struct Engine {
     /// `.None` when the DHT is off.
     dht_socket: Option<i32> = .None
     next_bootstrap: u64 = 0
+    max_peers: u64 = MAX_PEERS
+    /// The torrents whose files may be open, the one used last at the end.
+    using: Vec<u64> = []
     /// Contact peers on the user's own network, whoever names them.
     pub allow_private: bool = false
 }
@@ -77,6 +86,22 @@ pub fn Engine.open(state_dir: str, move poller: std.sys.Poller, seed: u64, ports
     }
     let _ = e.listen_on(0)
     e
+}
+
+/// Stays within `limit` open descriptors. An app started from the Finder gets 256, and running out would
+/// stop torrents because their files can't be opened.
+pub fn Engine.limit_descriptors(mut e: Engine, limit: u64) {
+    e.max_peers = std.num.clamp(if limit > OTHER_DESCRIPTORS { limit - OTHER_DESCRIPTORS } else { 0 }, 20, MAX_PEERS)
+}
+
+/// Call before using the files of torrent `t`. Closes those of the torrent used longest ago.
+fn Engine.use_files(mut e: Engine, t: u64) needs { std.sys.Fs } {
+    let id = e.torrents[t].id
+    if !e.using.is_empty() && e.using[e.using.len() - 1] == id { return }
+    e.using.retain({ x => x != id })
+    e.using.push(id)
+    if e.using.len() <= MAX_STORES { return }
+    if e.using.try_remove(0) is .Some(old) && e.find(old) is .Some(o) { e.torrents[o].store.close() }
 }
 
 /// Listens on `port`, or on any free port for 0. Returns whether that worked.
@@ -155,6 +180,7 @@ pub fn Engine.step(mut e: Engine, max_wait: u64) needs { Names, std.sys.Clock, s
 fn Engine.check_files(mut e: Engine) needs { std.sys.Clock, std.sys.Fs } {
     let end = e.now + 30_000_000
     for t in 0..e.torrents.len() {
+        if e.torrents[t].is_checking() { e.use_files(t) }
         while e.torrents[t].is_checking() {
             e.torrents[t].check_next(mut e.buffer)
             if std.sys.Clock.now() >= end { return }
@@ -170,7 +196,11 @@ fn Engine.accept_all(mut e: Engine) needs { Names, std.sys.Net, std.sys.Poll } {
         let _ = std.os.into_raw(move l)
         let .Ok(fd) = move next else { return }
         let addr = Names.peer_ip(fd).map({ move ip => std.sys.SocketAddr.v4(ip, 0) })
-        if e.peers.len() >= MAX_PEERS {
+        let same: u64 = 0
+        if addr is .Some(from) {
+            for p in e.peers { if p.incoming && !p.dead && p.addr is .Some(a) && a.ip() == from.ip() { same += 1 } }
+        }
+        if e.peers.len() >= e.max_peers || same >= MAX_PER_HOST {
             std.sys.Net.close_quiet(move fd)
         } else {
             e.adopt(std.os.into_raw(move fd), addr, 0, .Handshaking)
@@ -344,6 +374,7 @@ fn Engine.load_blocks(mut e: Engine, p: u64) needs { std.sys.Fs, std.sys.Net, st
     let .Some(t) = e.find(e.peers[p].torrent) else { return }
     while e.peers[p].tx.len() < SEND_BUFFER && !e.peers[p].asked.is_empty() {
         let .Some(b) = e.peers[p].asked.try_remove(0) else { return }
+        e.use_files(t)
         if !e.torrents[t].read_block(b, mut e.peers[p].tx) { return e.close_peers_of(e.torrents[t].id) }
         let n = b.len.to_u64()
         e.peers[p].up.add(n)
@@ -401,7 +432,7 @@ fn Engine.dial_some(mut e: Engine, t: u64) needs { std.sys.Net, std.sys.Poll } {
         if p.torrent == id { ours += 1 }
     }
     let total = e.peers.len()
-    while connecting < MAX_CONNECTING && ours < MAX_PEERS_PER_TORRENT && total < MAX_PEERS {
+    while connecting < MAX_CONNECTING && ours < MAX_PEERS_PER_TORRENT && total < e.max_peers {
         let .Some(addr) = e.torrents[t].next_candidate(e.now) else { return }
         e.dial(t, addr)
         connecting += 1

@@ -324,3 +324,43 @@ test "strangers can't name addresses on the user's own network" {
         e.shut_down()
     }
 }
+
+layer OneHost: Names {
+    fn peer_ip(_fd: std.os.Fd) -> Option<std.sys.Ipv4Addr> { .Some(std.sys.Ipv4Addr.from_octets([8, 8, 8, 8])) }
+}
+
+test "one address can't take every connection" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, OneHost } {
+        let e = open_engine("a", 1)?
+        let theirs: Vec<i32> = []
+        for _ in 0..10 {
+            match std.sys.Net.connect_start(std.sys.SocketAddr.localhost(e.port))? {
+                .Connected { fd } => theirs.push(std.os.into_raw(move fd))
+                .InProgress { fd } => theirs.push(std.os.into_raw(move fd))
+            }
+            e.step(1_000_000)
+        }
+        assert e.peers.len() == MAX_PER_HOST
+        for raw in theirs { std.sys.Net.close_quiet(std.os.from_raw(raw)) }
+        e.shut_down()
+    }
+}
+
+test "connections and open files stay within the limit for descriptors" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let e = open_engine("a", 1)?
+        e.limit_descriptors(256)
+        assert e.max_peers == 160
+        e.limit_descriptors(10)
+        assert e.max_peers == 20
+        e.limit_descriptors(1_048_576)
+        assert e.max_peers == MAX_PEERS
+        for i in 0..9u64 {
+            e.handle(.Add { what: "magnet:?xt=urn:btih:a9993e364706816aba3e25717850c26c9cd0d89$i", dir: "/dl" })
+            e.use_files(i)
+            e.use_files(0)
+        }
+        assert e.using.len() == MAX_STORES && e.using[MAX_STORES - 1] == e.torrents[0].id
+        e.shut_down()
+    }
+}
