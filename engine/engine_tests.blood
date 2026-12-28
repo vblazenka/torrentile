@@ -22,7 +22,10 @@ fn torrent_of(data: Vec<u8>, piece_len: u64, first: u64) -> std.bytes.Bytes {
 }
 
 fn open_engine(name: str, seed: u64) -> Engine needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    Engine.open("/state/$name", std.sys.Poll.open()?, seed, [])
+    let e = Engine.open("/state/$name", std.sys.Poll.open()?, seed, [])
+    // The simulated network is at 127.0.0.1.
+    e.allow_private = true
+    e
 }
 
 /// Puts the finished files in `/seed`, and the torrent file at `/t.torrent`.
@@ -230,5 +233,38 @@ test "a resumed torrent goes back to its peers at once" {
         assert status_of(b) == .Seeding
         a.shut_down()
         b.shut_down()
+    }
+}
+
+/// Adds a peer that is past its handshake. Its descriptor is no socket: such a test must not call `step`.
+fn fake_peer(mut e: Engine, serial: u64) {
+    let has = bloodrent.pieces.Bitfield.new(e.torrents[0].info.piece_count())
+    for i in 0..e.torrents[0].info.piece_count() { let _ = has.set(i) }
+    e.torrents[0].picker.peer_joined(has)
+    let addr = std.sys.SocketAddr.localhost(serial.to_u16())
+    e.peers.push(bloodrent.peer.Peer {
+        serial, fd: -1, addr: .Some(addr), incoming: false, torrent: e.torrents[0].id, phase: .Ready
+        opened: e.now, heard: e.now, spoke: e.now, has, chokes_us: false, we_want: true
+    })
+}
+
+test "strangers can't name addresses on the user's own network" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let e = open_engine("a", 1)?
+        e.allow_private = false
+        e.handle(.Add { what: "magnet:?xt=urn:btih:a9993e364706816aba3e25717850c26c9cd0d89d&x.pe=192.168.1.1:80&x.pe=8.8.4.4:1&tr=http%3A%2F%2Ft%2F", dir: "/dl" })
+        let lan = std.sys.SocketAddr.parse("10.0.0.7:22")?
+        e.announced(e.torrents[0].id, "http://t/", .Some(bloodrent.tracker.Reply { interval: 900, peers: [lan] }), "")
+        fake_peer(mut e, 1)
+        let named = "d5:added6:\x0a\x00\x00\x07\x00\x16e"
+        e.peers[0].addr = .Some(std.sys.SocketAddr.parse("8.8.8.8:1")?)
+        e.on_peer_exchange(0, 0, std.bytes.of_str(named))
+        assert e.torrents[0].candidates.len() == 1 && e.torrents[0].candidates[0].addr == std.sys.SocketAddr.parse("8.8.4.4:1")?
+        // Someone on that network may.
+        e.peers[0].addr = .Some(std.sys.SocketAddr.parse("10.0.0.2:1")?)
+        e.on_peer_exchange(0, 0, std.bytes.of_str(named))
+        assert e.torrents[0].candidates.len() == 2 && e.torrents[0].candidates[1].addr == lan
+        e.peers[0].dead = true
+        e.shut_down()
     }
 }

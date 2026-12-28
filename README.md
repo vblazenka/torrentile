@@ -41,7 +41,8 @@ Escape closes the details.
   you share less. Forward the port shown at the bottom right if you can.
 - Accept connections over IPv6
 - WebTorrent (`wss://`) trackers, or HTTPS trackers that lack TLS 1.3
-- HTTP trackers on your own network, unless started with `--allow-private-trackers`
+- Trackers on your own network, or peers there that a link, tracker or stranger names, unless started with
+  `--allow-private-trackers`
 - Speed limits, choosing single files of a torrent, or a stop at a share ratio. A finished torrent is
   shared until you pause it or quit.
 - Opening `.torrent` files or magnet links from Finder or a browser; use the window

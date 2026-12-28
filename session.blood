@@ -63,11 +63,20 @@ pub fn Session.is_working(s: Session) -> bool {
 /// Ends the `run_jobs` tasks once the queue is empty.
 pub fn Session.stop_jobs(s: Session) { s.jobs.close() }
 
+/// How the engine may use the network.
+@derive(Copy)
+pub struct Network {
+    pub dht: bool
+    /// Contact trackers and peers on the user's own network, whoever names them.
+    pub allow_private: bool
+}
+
 /// The engine's thread; run it once. Returns after `Command.Quit`, when everything is saved.
-pub fn Session.run_engine(s: Session, state_dir: str, seed: u64, dht: bool) needs { bloodrent.engine.Names, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn Session.run_engine(s: Session, state_dir: str, seed: u64, network: Network) needs { bloodrent.engine.Names, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let poller = s.poller.recv() catch { std.sync.ChannelClosed { .. } => return }
     let e = bloodrent.engine.Engine.open(state_dir, move poller, seed, PORTS)
-    if dht { e.join_dht(bloodrent.resume.load_nodes(state_dir)) }
+    e.allow_private = network.allow_private
+    if network.dht { e.join_dht(bloodrent.resume.load_nodes(state_dir)) }
     for r in bloodrent.resume.load_all(state_dir) { e.restore(r.clone()) }
     let next_publish: u64 = 0
     let quit = false
@@ -113,10 +122,10 @@ fn Session.publish(s: Session, move snap: bloodrent.view.Snapshot) {
 }
 
 /// A thread that does the engine's slow jobs. Run several, since each can take half a minute.
-pub fn Session.run_jobs(s: Session) needs { http.Client, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } {
+pub fn Session.run_jobs(s: Session, allow_private: bool) needs { http.Client, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } {
     while true {
         let job = s.jobs.recv() catch { std.sync.ChannelClosed { .. } => return }
-        let reply = do_job(job)
+        let reply = do_job(job, allow_private)
         std.sync.Shared.with_mutex(s.board, { mut b =>
             b[0].replies.push(move reply)
             b[0].working -= 1
@@ -125,13 +134,13 @@ pub fn Session.run_jobs(s: Session) needs { http.Client, std.sys.Clock, std.sys.
     }
 }
 
-fn do_job(job: bloodrent.engine.Job) -> Reply needs { http.Client, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } {
+fn do_job(job: bloodrent.engine.Job, allow_private: bool) -> Reply needs { http.Client, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } {
     match job {
         .Announce { torrent, announce, then_stop } => {
-            let result = try bloodrent.tracker.announce(announce)
+            let result = try bloodrent.tracker.announce(announce, allow_private)
             if then_stop {
                 // Nothing is left to do with the answer.
-                let _ = try bloodrent.tracker.announce(bloodrent.tracker.Announce { event: .Stopped, ..announce.clone() })
+                let _ = try bloodrent.tracker.announce(bloodrent.tracker.Announce { event: .Stopped, ..announce.clone() }, allow_private)
             }
             let error = if result is .Err(e) { e.message.clone() } else { "" }
             .Announced { torrent, url: announce.url.clone(), reply: (move result).ok(), error }

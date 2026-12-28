@@ -12,7 +12,8 @@ const HELP: str = """
       --seed           with --no-window: go on sharing until interrupted
       --no-dht         find peers only through trackers and other peers
       --allow-private-trackers
-                       also use HTTP trackers on your own network
+                       also use trackers on your own network, and the peers
+                       there that torrents, trackers and strangers name
       --script FILE    press buttons by the clock, for testing (see ui/script.blood)
       --help           show this text
     """
@@ -124,10 +125,11 @@ fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 need
     let dir = std.sys.Fs.resolve(wanted)?
     let seed = std.bytes.load_u64_le(std.sys.Random.bytes(8)?, 0)
     let session = bloodrent.session.Session.open()?
+    let network = bloodrent.session.Network { dht: options.dht, allow_private: options.private_trackers }
     scope {
-        let engine = fork { session.run_engine(options.state, seed, options.dht) }
+        let engine = fork { session.run_engine(options.state, seed, network) }
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..WORKERS { workers.push_linear(fork { session.run_jobs() }) }
+        for _ in 0..WORKERS { workers.push_linear(fork { session.run_jobs(options.private_trackers) }) }
         for what in options.add { session.send(.Add { what: absolute(what), dir: dir.clone() }) }
         if options.window { show_window(session, options.state, dir, move script) } else { show_progress(session, options.seed) }
         session.send(.Quit)

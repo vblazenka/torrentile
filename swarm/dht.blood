@@ -324,19 +324,6 @@ priv fn closer(a: [u8; 20], b: [u8; 20], target: [u8; 20]) -> bool {
     false
 }
 
-/// Whether a stranger may send us to `addr`. Addresses inside private networks would have us send
-/// datagrams to the user's own devices.
-priv fn is_public(addr: std.sys.SocketAddr) -> bool {
-    let .V4 { ip, port } = addr else { return false }
-    let o = ip.octets()
-    let reserved = o[0] == 0 || o[0] == 10 || o[0] == 127 || o[0] >= 224
-        || o[0] == 100 && o[1] >= 64 && o[1] < 128
-        || o[0] == 169 && o[1] == 254
-        || o[0] == 172 && o[1] >= 16 && o[1] < 32
-        || o[0] == 192 && o[1] == 168
-    port != 0 && !reserved
-}
-
 /// Sends what is due: probes of contacts, new lookups, and the next steps of running ones.
 priv fn Dht.advance(mut d: Dht, now: u64) {
     d.probe_contacts(now)
@@ -425,7 +412,7 @@ priv fn Dht.offer_nodes(mut d: Dht, i: u64, reply: bloodrent.bencode.Value) {
         let id = bloodrent.meta.InfoHash.from_slice(compact.view_of()[at..at + 20]) ?? continue
         let addrs: Vec<std.sys.SocketAddr> = []
         bloodrent.wire.read_compact(compact.view_of()[at + 20..at + 26], false, mut addrs)
-        if addrs.len() == 1 && is_public(addrs[0]) && id.bytes != d.id {
+        if addrs.len() == 1 && bloodrent.address.is_public(addrs[0]) && id.bytes != d.id {
             let addr = addrs[0]
             d.lookups[i].offer(id.bytes, addr)
         }
@@ -467,7 +454,7 @@ priv fn Dht.report(mut d: Dht, i: u64, compact: [u8]) {
     if compact.len() != 6 { return }
     let addrs: Vec<std.sys.SocketAddr> = []
     bloodrent.wire.read_compact(compact, false, mut addrs)
-    if addrs.is_empty() || !is_public(addrs[0]) { return }
+    if addrs.is_empty() || !bloodrent.address.is_public(addrs[0]) { return }
     let addr = addrs[0]
     if d.lookups[i].peers.len() >= MAX_SEARCH_PEERS || d.found.len() >= MAX_FOUND || d.lookups[i].peers.contains(addr) { return }
     d.lookups[i].peers.push(addr)

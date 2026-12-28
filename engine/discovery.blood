@@ -76,7 +76,7 @@ fn Engine.drain_dht(mut e: Engine) needs { std.sys.Net } {
         let _ = std.os.into_raw(move f)
     }
     for found in std.mem.take(mut e.dht.found) {
-        if e.torrents.find_index({ t => t.source.hash == found.hash }) is .Some(t) { e.torrents[t].add_candidate(found.addr) }
+        if e.torrents.find_index({ t => t.source.hash == found.hash }) is .Some(t) { e.offer(t, found.addr, false) }
     }
 }
 

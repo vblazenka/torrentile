@@ -125,7 +125,7 @@ fn Engine.on_message(mut e: Engine, p: u64, rx: std.bytes.Bytes, message: bloodr
             } else if id == bloodrent.wire.EXT_METADATA {
                 e.on_metadata(p, t, rx.view_range(from, to))
             } else if id == bloodrent.wire.EXT_PEX {
-                e.on_peer_exchange(t, rx.view_range(from, to))
+                e.on_peer_exchange(p, t, rx.view_range(from, to))
             }
             true
         }
@@ -259,7 +259,7 @@ fn Engine.on_extension_handshake(mut e: Engine, p: u64, t: u64, payload: [u8]) {
     e.peers[p].metadata_size = v.get_u64("metadata_size") ?? 0
     // The port an incoming peer listens on, so that we can call back later.
     if e.peers[p].incoming && e.peers[p].addr is .Some(from) && v.get_u64("p") is .Some(port) && port > 0 && port < 65536 {
-        e.torrents[t].add_candidate(from.with_port(port.to_u16()))
+        e.offer(t, from.with_port(port.to_u16()), true)
     }
 }
 
@@ -341,11 +341,12 @@ fn Engine.learn(mut e: Engine, t: u64, raw: [u8]) needs { std.sys.Fs, std.sys.Ne
 }
 
 /// Peers tell us about other peers (BEP 11).
-fn Engine.on_peer_exchange(mut e: Engine, t: u64, payload: [u8]) {
+fn Engine.on_peer_exchange(mut e: Engine, p: u64, t: u64, payload: [u8]) {
     if e.torrents[t].info.private_only { return }
     let v = bloodrent.bencode.decode(payload) ?? return
     let found: Vec<std.sys.SocketAddr> = []
     if v.get_bytes("added") is .Some(b) { bloodrent.wire.read_compact(b, false, mut found) }
     if v.get_bytes("added6") is .Some(b) { bloodrent.wire.read_compact(b, true, mut found) }
-    for i in 0..std.num.min(found.len(), 100) { e.torrents[t].add_candidate(found[i]) }
+    let near = e.peers[p].addr is .Some(from) && !bloodrent.address.is_public(from.with_port(1))
+    for i in 0..std.num.min(found.len(), 100) { e.offer(t, found[i], near) }
 }

@@ -1,0 +1,31 @@
+/// Which addresses a stranger may send us to.
+namespace bloodrent.address
+
+/// Whether `addr` is on the internet, rather than on this computer or the user's own network.
+///
+/// Torrents, trackers and peers name addresses for us to contact. Without this check they could make us
+/// send packets to a router or printer that trusts everything on the network.
+pub fn is_public(addr: std.sys.SocketAddr) -> bool {
+    if addr.port() == 0 { return false }
+    match addr {
+        .V4 { ip, .. } => is_public_v4(ip.octets())
+        .V6 { ip, .. } => {
+            let o = ip.octets()
+            // An IPv4 address in IPv6 form: `::ffff:a.b.c.d`, or `64:ff9b::a.b.c.d` for NAT64.
+            let mapped = std.bytes.load_u64_be(o, 0) == 0 && std.bytes.load_u32_be(o, 8) == 0xffff
+            let nat64 = std.bytes.load_u64_be(o, 0) == 0x64_ff9b_0000_0000 && std.bytes.load_u32_be(o, 8) == 0
+            if mapped || nat64 { return is_public_v4([o[12], o[13], o[14], o[15]]) }
+            // Everything handed out so far is in 2000::/3. That leaves out `::1`, fc00::/7 and fe80::/10.
+            o[0] & 0xe0 == 0x20
+        }
+    }
+}
+
+priv fn is_public_v4(o: [u8; 4]) -> bool {
+    let reserved = o[0] == 0 || o[0] == 10 || o[0] == 127 || o[0] >= 224
+        || o[0] == 100 && o[1] >= 64 && o[1] < 128
+        || o[0] == 169 && o[1] == 254
+        || o[0] == 172 && o[1] >= 16 && o[1] < 32
+        || o[0] == 192 && o[1] == 168
+    !reserved
+}

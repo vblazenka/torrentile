@@ -80,14 +80,11 @@ pub struct Torrent {
 pub fn Torrent.new(id: u64, move source: bloodrent.meta.Source, dir: str, added: u64, seed: u64) -> Torrent {
     let trackers: Vec<TrackerState> = []
     for url in source.trackers { trackers.push(TrackerState { url: url.clone() }) }
-    let candidates: Vec<Candidate> = []
-    for addr in source.peers { candidates.push(Candidate { addr }) }
     Torrent {
         id, source: move source, dir: dir.clone(), added
         picker: bloodrent.pieces.Picker.new(bloodrent.meta.Info.unknown(), seed)
         store: bloodrent.store.Store.new(dir)
         trackers: move trackers
-        candidates: move candidates
     }
 }
 
@@ -207,7 +204,7 @@ fn Torrent.add_trackers(mut t: Torrent, urls: Vec<str>) {
 
 fn Torrent.delete_files(mut t: Torrent) needs { std.sys.Fs } fails { std.sys.IoError } { t.store.delete(t.info)? }
 
-/// Remembers a possible peer.
+/// Remembers a possible peer. For addresses that others name, use `Engine.offer`.
 pub fn Torrent.add_candidate(mut t: Torrent, addr: std.sys.SocketAddr) {
     if addr.port() == 0 || t.candidates.len() >= MAX_CANDIDATES || t.banned.contains(addr) { return }
     if t.candidates.find_index({ c => c.addr == addr }) is .None { t.candidates.push(Candidate { addr }) }

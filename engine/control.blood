@@ -29,7 +29,7 @@ fn Engine.add(mut e: Engine, what: str, dir: str) needs { std.sys.Clock, std.sys
     }
     if e.torrents.find_index({ t => t.source.hash == source.hash }) is .Some(t) {
         e.torrents[t].add_trackers(source.trackers)
-        for addr in source.peers { e.torrents[t].add_candidate(addr) }
+        for addr in source.peers { e.offer(t, addr, false) }
         e.notices.push("${bloodrent.text.printable(e.torrents[t].source.name, 80)} is already in the list")
         return
     }
@@ -42,12 +42,15 @@ fn Engine.add(mut e: Engine, what: str, dir: str) needs { std.sys.Clock, std.sys
 fn Engine.insert(mut e: Engine, move source: bloodrent.meta.Source, dir: str, added: u64) -> u64 {
     e.last_id += 1
     let raw = source.info_bytes.clone()
+    let peers = source.peers.clone()
     let t = Torrent.new(e.last_id, move source, dir, added, e.random.next())
     if !raw.is_empty() {
         t.describe(raw, e.random.next()) catch { err => { t.error = "This torrent can't be used: ${err.message()}" } }
     }
     e.torrents.push(move t)
-    e.torrents.len() - 1
+    let at = e.torrents.len() - 1
+    for addr in peers { e.offer(at, addr, false) }
+    at
 }
 
 /// Brings back a torrent from an earlier run.
@@ -202,7 +205,7 @@ pub fn Engine.announced(mut e: Engine, torrent: u64, url: str, reply: Option<blo
         e.torrents[t].trackers[k].seeds = r.seeds
         e.torrents[t].trackers[k].leechers = r.leechers
         e.torrents[t].trackers[k].next = e.now + std.num.clamp(r.interval, 60, 3600) * SECOND
-        for addr in r.peers { e.torrents[t].add_candidate(addr) }
+        for addr in r.peers { e.offer(t, addr, false) }
     } else {
         let fails = std.num.min(e.torrents[t].trackers[k].fails + 1, 6)
         e.torrents[t].trackers[k].fails = fails

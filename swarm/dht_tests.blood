@@ -254,13 +254,6 @@ test "answers with wrong types or sizes are survived" (seed: u64, mut t: std.Tap
     for m in 0..d.outbox.len() { assert d.outbox[m].to == remote_addr(1) }
 }
 
-test "private addresses named by strangers are not used" {
-    for text in ["10.0.0.1:1", "127.0.0.1:1", "192.168.1.1:1", "172.20.0.1:1", "169.254.1.1:1", "100.64.0.1:1", "224.0.0.1:1", "0.0.0.0:1", "[2001:db8::1]:1"] {
-        assert !is_public(std.sys.SocketAddr.parse(text)?)
-    }
-    for text in ["8.8.8.8:53", "172.32.0.1:1", "100.128.0.1:1", "192.169.0.1:1"] { assert is_public(std.sys.SocketAddr.parse(text)?) }
-}
-
 test "a flood of answers, contacts and searches stays within the limits" {
     let d = Dht.new(14)
     for i in 0..500u64 { d.add_contact(remote_addr(i)) }

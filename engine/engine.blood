@@ -56,6 +56,8 @@ pub struct Engine {
     /// `.None` when the DHT is off.
     dht_socket: Option<i32> = .None
     next_bootstrap: u64 = 0
+    /// Contact peers on the user's own network, whoever names them.
+    pub allow_private: bool = false
 }
 
 /// What a read or write on a socket did.
@@ -107,6 +109,12 @@ fn Engine.unwatch(mut e: Engine, fd: i32) needs { std.sys.Poll } {
 }
 
 pub fn Engine.find(e: Engine, id: u64) -> Option<u64> { e.torrents.find_index({ t => t.id == id }) }
+
+/// Remembers a possible peer for torrent `t`. Strangers may only name addresses on the internet. Whoever
+/// is on the user's network themselves (`near`) may name others there.
+fn Engine.offer(mut e: Engine, t: u64, addr: std.sys.SocketAddr, near: bool) {
+    if near || e.allow_private || bloodrent.address.is_public(addr) { e.torrents[t].add_candidate(addr) }
+}
 
 fn Engine.peer_index(e: Engine, serial: u64) -> Option<u64> {
     e.peers.find_index({ p => p.serial == serial && !p.dead })
