@@ -20,7 +20,7 @@ sleep 0.5
 python3 $rig/peer.py --torrent $w/single.torrent --data $w/payload --port 17110 --announce --rate 2000000 --lifetime 60 > $w/seed.log 2>&1 & pids+=($!)
 for _ in $(seq 50); do grep -q '^seeding' $w/seed.log && break; sleep 0.1; done
 
-$bin --no-dht --dir $w/dl --state $w/state --script tests/window/tour.txt $w/single.torrent > $w/app.log 2>&1 & app=$!; pids+=($app)
+$bin --no-dht --allow-private-trackers --dir $w/dl --state $w/state --script tests/window/tour.txt $w/single.torrent > $w/app.log 2>&1 & app=$!; pids+=($app)
 began=$(date +%s)
 until id=$($w/window-id $app); [ "$id" != 0 ]; do sleep 0.1; [ $(($(date +%s) - began)) -gt 10 ] && { echo "FAIL no window opened"; exit 1; }; done
 failed=0; had=no

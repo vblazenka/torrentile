@@ -66,3 +66,9 @@ for i, (rel, size) in enumerate(ALBUM):
 SMALL = 64 * 1024
 finish(o.out, "album", {"name": "album", "piece length": SMALL, "pieces": pieces(paths, SMALL),
                         "files": [{"length": s, "path": rel.split("/")} for rel, s in ALBUM]}, o.announce, o.peer)
+# Names that a Mac's disk takes for one file: upper and lower case, and two spellings of "é".
+for label, names in {"case": ["Read.bin", "read.bin"], "accent": ["\u00e9.bin", "e\u0301.bin"]}.items():
+    raw = os.path.join(data, label + ".raw")
+    write(raw, 200, 80_000)
+    finish(o.out, label, {"name": label, "piece length": 16384, "pieces": pieces([raw], 16384),
+                          "files": [{"length": 40_000, "path": [n]} for n in names]}, o.announce, o.peer)

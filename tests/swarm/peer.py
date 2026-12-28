@@ -278,6 +278,7 @@ a.add_argument("--announce", action="store_true")
 a.add_argument("--tracker", action="append", default=[], help="announce here instead of the torrent's trackers")
 a.add_argument("--rate", type=int, default=0, help="upload limit in bytes per second")
 a.add_argument("--corrupt", type=int, default=0)
+a.add_argument("--raw", action="store_true", help="--data is one file with the whole torrent, whose own files no disk can hold")
 a.add_argument("--stall", action="store_true")
 a.add_argument("--leech", action="store_true")
 a.add_argument("--lifetime", type=int, default=600)
@@ -319,7 +320,8 @@ if o.leech:
         os._exit(0)
     sys.exit("no peer had it")
 
-disk = Disk(o.data, meta)
+if o.raw: meta.files = [(os.path.basename(o.data), 0, meta.total)]
+disk = Disk(os.path.dirname(o.data) if o.raw else o.data, meta)
 if not all(disk.good(p) for p in range(len(meta.hashes))): sys.exit("the data does not match the torrent")
 srv = socket.socket()
 srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
