@@ -77,7 +77,8 @@ git config core.hooksPath .githooks   # once per clone: checks every commit
 blood check && blood lint && blood test
 tests/swarm/run.sh                    # against a separate BitTorrent client and tracker in Python
 tests/window/run.sh                   # opens the window, presses its buttons and takes screenshots
+tests/links/run.sh                    # opens files and links with the app, as Finder and browsers do
 ```
 
-The engine's own tests run whole swarms on a simulated network, clock and disk. The two scripts use the
+The engine's own tests run whole swarms on a simulated network, clock and disk. The three scripts use the
 real ones, but stay on this computer.

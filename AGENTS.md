@@ -20,6 +20,8 @@ files; `git config core.hooksPath` should say `.githooks`.
 
 - Changed `engine/`, `swarm/` or `proto/`: also run `tests/swarm/run.sh`.
 - Changed `ui/` or `main.blood`: also run `tests/window/run.sh` and look at its screenshots.
+- Changed `mac/` or `packaging/`: also run `tests/links/run.sh`. macOS never offers apps from a temporary
+  folder for links or files, so opening by default can only be tried with the app somewhere else.
 
 Lint warnings fail. To drop a failure on purpose, write `let _ = try …` with the reason above it.
 
