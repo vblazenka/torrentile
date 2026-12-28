@@ -2,29 +2,47 @@
 /// (`engine/player.blood`), so the file may still be downloading.
 namespace bloodrent.ui
 
-/// Players that can open an address, the preferred one first.
-const PLAYERS: [str; 2] = ["VLC", "IINA"]
+/// Players that can open an address, the preferred one first, and the ids macOS knows them by.
+const PLAYERS: [(str, str); 2] = [("VLC", "org.videolan.vlc"), ("IINA", "com.colliderli.iina")]
 
-/// Opens what the user wants to play. The caller of `on` calls this after passing on `outbox`, since a
-/// paused torrent has to go on first.
-pub fn State.play_wanted(mut s: State, home: str) needs { std.sys.Fs, std.sys.Process, ui.desktop.Host } {
-    for address in std.mem.take(mut s.to_play) { s.open_player(address, home) }
+@derive(Copy)
+pub enum Opening {
+    Opened
+    /// There is no such program, or it can't open this.
+    Refused
+    /// It took too long, and may open yet.
+    Slow
 }
 
-priv fn State.open_player(mut s: State, address: str, home: str) needs { std.sys.Fs, std.sys.Process, ui.desktop.Host } {
-    for app in installed_players(home) {
-        // No shell is involved: the address is one argument, whatever is in it.
+/// Runs macOS' `open` command.
+pub shareable service Opener default Opener.Live {
+    fn open(args: Vec<str>) -> Opening
+}
+
+pub layer Opener.Live: Opener needs { std.sys.Process } {
+    fn open(args: Vec<str>) -> Opening {
+        // No shell is involved: an address is one argument, whatever is in it.
         let cmd = std.sys.command("/usr/bin/open")
-        for a in ["-a", app.clone(), address.clone()] { std.sys.arg(mut cmd, a) }
-        std.sys.timeout(mut cmd, 10_000_000_000)
-        let opened = try std.sys.Process.run_status(cmd)
-        if opened is .Ok(o) && o.status is .Code { code: 0 } { return }
+        for a in args { std.sys.arg(mut cmd, a) }
+        // macOS checks a program before its first start.
+        std.sys.timeout(mut cmd, 60_000_000_000)
+        let done = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .Refused }
+        if done.timed_out { return .Slow }
+        if done.status is .Code { code: 0 } { .Opened } else { .Refused }
     }
-    if !plays_in_browser(address) {
-        s.notify("Your browser can't play this kind of file. Install VLC or IINA, then try again")
-        return
+}
+
+/// Opens what is at `address`. Returns what to tell the user if that didn't work. This can take a while.
+pub fn open_player(address: str) -> str needs { Opener } {
+    for (name, id) in PLAYERS {
+        match Opener.open(["-b", id.clone(), address.clone()]) {
+            .Opened => return ""
+            .Refused => {}
+            .Slow => return "$name takes long to open"
+        }
     }
-    try { ui.desktop.open_url(address)? } catch { e => s.notify("The browser could not be opened: ${reason(e)}") }
+    if !plays_in_browser(address) { return "Your browser can't play this kind of file. Install VLC or IINA, then try again" }
+    if Opener.open([address.clone()]) is .Opened { "" } else { "The browser could not be opened" }
 }
 
 /// Whether browsers play this type themselves. They save the others to disk, all of it.
@@ -34,15 +52,4 @@ fn plays_in_browser(path: str) -> bool {
         if k == kind { return true }
     }
     false
-}
-
-fn installed_players(home: str) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
-    for name in PLAYERS {
-        for folder in ["/Applications", std.path.join(home, "Applications")] {
-            let app = std.path.join(folder, "$name.app")
-            if std.sys.Fs.exists(app) ?? false { out.push(move app) }
-        }
-    }
-    out
 }

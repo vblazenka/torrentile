@@ -275,8 +275,22 @@ test "Play is there for files that can be played, and wakes a paused torrent" {
         on(mut s, .Play { id: 2, address: "http://x/c.mp4" }, mut cmds)
         assert s.to_play == ["http://x/c.mp4"] && sent(mut s) == "take 7 of 2;" && s.snap.detail is .Some(d) && d.files[0].chosen
         s.to_play.clear()
-        // One that failed says why instead.
+        // One that failed says why instead, and neither that nor a pause matters for a file that is here.
         s.snap.torrents[3].error = "The disk is full"
+        for id in [4u64, 3u64] {
+            let files: Vec<bloodrent.view.File> = [
+                bloodrent.view.File { index: 0, path: "here.mp4", size: 10, done: 10, address: "http://x/here.mp4" }
+                bloodrent.view.File { index: 1, path: "b.mp4", size: 10, done: 1, address: "http://x/b.mp4" }
+            ]
+            s.snap.detail = .Some(bloodrent.view.Detail { id, hash: "ab", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4, files: move files })
+            on(mut s, .Play { id, address: "http://x/here.mp4" }, mut cmds)
+            assert s.to_play == ["http://x/here.mp4"] && sent(mut s) == "" && s.notices.is_empty()
+            s.to_play.clear()
+        }
+        s.snap.detail = .Some(bloodrent.view.Detail {
+            id: 4, hash: "ab", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4
+            files: [bloodrent.view.File { index: 1, path: "b.mp4", size: 10, done: 1, address: "http://x/b.mp4" }]
+        })
         on(mut s, .Play { id: 4, address: "http://x/b.mp4" }, mut cmds)
         assert s.to_play.is_empty() && s.notices[0].text.contains("The disk is full")
     }
