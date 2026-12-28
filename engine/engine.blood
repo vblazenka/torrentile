@@ -232,6 +232,12 @@ fn Engine.release(mut e: Engine, p: u64) {
     e.peers[p].pending.clear()
 }
 
+/// Cancels what we asked peer `p` for.
+fn Engine.take_back(mut e: Engine, p: u64) {
+    for b in e.peers[p].pending { bloodrent.wire.push_cancel(mut e.peers[p].tx, b) }
+    e.release(p)
+}
+
 pub fn Engine.close_peers_of(mut e: Engine, id: u64) needs { std.sys.Net, std.sys.Poll } {
     for p in 0..e.peers.len() {
         if e.peers[p].torrent == id { e.close(p) }
@@ -358,8 +364,7 @@ fn Engine.tick(mut e: Engine) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
         e.announce_due(t)
         e.dial_some(t)
         if e.torrents[t].can_transfer() { e.choose_unchoked(t) }
-        // A wrong size or a bad part: start again, with whoever answers first.
-        if !e.torrents[t].meta_parts.is_empty() && e.now > e.torrents[t].meta_since + 60 * SECOND { e.torrents[t].forget_metadata() }
+        e.tend_metadata(t)
     }
 }
 
@@ -375,8 +380,12 @@ fn Engine.tend_peer(mut e: Engine, p: u64) needs { std.sys.Net, std.sys.Poll } {
     if e.now > e.peers[p].spoke + 90 * SECOND { bloodrent.wire.push_keep_alive(mut e.peers[p].tx) }
     if !e.peers[p].pending.is_empty() && e.now > e.peers[p].progress + 20 * SECOND {
         e.peers[p].snubbed = true
-        for b in e.peers[p].pending { bloodrent.wire.push_cancel(mut e.peers[p].tx, b) }
-        e.release(p)
+        e.take_back(p)
+    }
+    // Nobody else may finish the piece of a suspect, so it can't take for ever.
+    if e.peers[p].suspect && !e.peers[p].pending.is_empty() && e.find(e.peers[p].torrent) is .Some(t) {
+        let allowed = 30 + e.torrents[t].info.piece_len / 32768
+        if e.now > e.peers[p].started + allowed * SECOND { return e.close(p) }
     }
     e.request_blocks(p)
     e.request_metadata(p)

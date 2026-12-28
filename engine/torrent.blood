@@ -58,7 +58,10 @@ pub struct Torrent {
     pub check_anyway: bool = false
     meta_data: Vec<u8> = []
     meta_parts: Vec<MetaPart> = []
+    /// The peer that sends the description, when it was first asked, and when its last part came.
+    meta_from: u64 = 0
     meta_since: u64 = 0
+    meta_progress: u64 = 0
     pub trackers: Vec<TrackerState> = []
     pub candidates: Vec<Candidate> = []
     pub banned: Vec<std.sys.SocketAddr> = []
@@ -244,17 +247,20 @@ pub fn Torrent.candidate_ended(mut t: Torrent, addr: std.sys.SocketAddr, worked:
     }
 }
 
-/// Notes how long the description is, as a peer says. The first claim counts until it proves wrong.
-fn Torrent.expect_metadata(mut t: Torrent, size: u64, now: u64) {
+/// Prepares to get the description, `size` bytes long, from the peer numbered `from`.
+fn Torrent.expect_metadata(mut t: Torrent, size: u64, from: u64, now: u64) {
     if t.known || !t.meta_parts.is_empty() || size == 0 || size > bloodrent.meta.MAX_INFO_LEN { return }
     t.meta_data = Vec.filled<u8>(size, 0)
     t.meta_parts = Vec.filled<MetaPart>((size - 1) / bloodrent.wire.BLOCK_LEN + 1, MetaPart {})
+    t.meta_from = from
     t.meta_since = now
+    t.meta_progress = now
 }
 
 fn Torrent.forget_metadata(mut t: Torrent) {
     t.meta_data = []
     t.meta_parts = []
+    t.meta_from = 0
 }
 
 /// The next part of the description to ask for. A part asked for five seconds ago is asked for again.
@@ -268,11 +274,12 @@ fn Torrent.next_metadata_part(mut t: Torrent, now: u64) -> Option<u64> {
 }
 
 /// Stores part `i` of the description. Returns true when all parts are here.
-fn Torrent.receive_metadata(mut t: Torrent, i: u64, data: [u8]) -> bool {
+fn Torrent.receive_metadata(mut t: Torrent, i: u64, data: [u8], now: u64) -> bool {
     if i >= t.meta_parts.len() || t.meta_parts[i].have { return false }
     let at = i * bloodrent.wire.BLOCK_LEN
     if data.len() != std.num.min(bloodrent.wire.BLOCK_LEN, t.meta_data.len() - at) { return false }
     t.meta_data.copy_from_slice(at, data, 0, data.len())
     t.meta_parts[i].have = true
+    t.meta_progress = now
     t.meta_parts.find_index({ p => !p.have }) is .None
 }

@@ -99,3 +99,52 @@ test "done and left count the short last piece once" {
     assert p.done() == 32668
     assert p.left() == 16384
 }
+
+fn only(n: u64, i: u64) -> Bitfield {
+    let b = Bitfield.new(n)
+    let _ = b.set(i)
+    b
+}
+
+test "a peer that starts one piece after the other doesn't fill the memory" {
+    let p = picker(20, 4)
+    p.max_held = 4 * 65536
+    let data = Vec.filled<u8>(16384, 0)
+    for i in 0..20u64 {
+        let out: Vec<bloodrent.wire.Block> = []
+        p.pick(only(20, i), 16, [], mut out)
+        assert p.receive(out[0], data, 1) is .Stored
+        for b in out { p.release(b) }
+        assert p.partials.len() <= 4
+    }
+    // Pieces that someone is working on are never given up.
+    for i in 0..4u64 {
+        let out: Vec<bloodrent.wire.Block> = []
+        p.pick(only(20, i), 16, [], mut out)
+        assert out.len() == 4
+    }
+    let more: Vec<bloodrent.wire.Block> = []
+    p.pick(only(20, 9), 16, [], mut more)
+    assert more.is_empty() && p.partials.len() == 4
+}
+
+test "a suspect gets a piece to itself, which others leave alone until it stops" {
+    let p = picker(1, 2)
+    let data = Vec.filled<u8>(16384, 0)
+    let shared: Vec<bloodrent.wire.Block> = []
+    p.pick(all(1), 1, [], mut shared)
+    let _ = p.receive(shared[0], data, 1)
+    // The only piece has data from someone else, so the suspect starts it again.
+    let out: Vec<bloodrent.wire.Block> = []
+    p.pick_alone(all(1), 8, 7, mut out)
+    assert out.len() == 2 && p.is_alone(0, 7) && !p.is_alone(0, 1)
+    let others: Vec<bloodrent.wire.Block> = []
+    p.pick(all(1), 8, [], mut others)
+    p.pick_alone(all(1), 8, 8, mut others)
+    assert others.is_empty()
+    assert p.receive(out[0], data, 1) is .Unwanted
+    assert p.receive(out[0], data, 7) is .Stored
+    p.release(out[1])
+    p.pick(all(1), 8, [], mut others)
+    assert others.len() == 1 && !p.is_alone(0, 7)
+}

@@ -73,8 +73,12 @@ pub struct Peer {
     pub progress: u64 = 0
     /// Stopped sending in the middle of requests; gets one at a time until it recovers.
     pub snubbed: bool = false
-    /// How many pieces with a wrong hash it had a part in.
-    pub strikes: u64 = 0
+    /// It had a part in a piece with a wrong hash, and gets pieces to itself until one is good.
+    pub suspect: bool = false
+    /// When the first block of the current requests was asked for.
+    pub started: u64 = 0
+    /// How often it failed to give us a magnet link's description.
+    pub meta_fails: u64 = 0
     /// Blocks the peer asked for.
     pub asked: Vec<bloodrent.wire.Block> = []
     pub down: Rate = Rate {}

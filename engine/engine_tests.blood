@@ -248,6 +248,62 @@ fn fake_peer(mut e: Engine, serial: u64) {
     })
 }
 
+test "after a bad piece from several peers, only the one that keeps sending bad data is banned" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let data = std.rand.stream_bytes(1, 6 * 32768)
+        plant(data, 32768, 10)?
+        let e = open_engine("a", 1)?
+        e.handle(.Add { what: "/t.torrent", dir: "/dl" })
+        for s in 1..4u64 { fake_peer(mut e, s) }
+        for _ in 0..3 { e.blame(0, [1, 2, 3]) }
+        assert e.torrents[0].banned.is_empty() && e.peers[0].suspect && e.peers[2].suspect
+        // Each gets a piece of its own. Peer 2 sends rubbish again.
+        for p in 0..3u64 { e.request_blocks(p) }
+        for p in 0..3u64 {
+            let asked = e.peers[p].pending.clone()
+            assert asked.len() == 2 && asked[0].piece == asked[1].piece
+            for b in asked {
+                let at = b.piece.to_u64() * 32768 + b.begin.to_u64()
+                let bytes = data.slice(at, at + b.len.to_u64())
+                if p == 1 { bytes[0] = bytes[0].wrapping_add(1) }
+                assert e.on_block(p, 0, b, bytes)
+            }
+        }
+        assert e.torrents[0].banned == [std.sys.SocketAddr.localhost(2)]
+        assert !e.peers[0].suspect && e.peers[1].dead && !e.peers[2].suspect
+        assert e.torrents[0].picker.have.count() == 2
+        for p in 0..3u64 { e.peers[p].dead = true }
+        e.shut_down()
+    }
+}
+
+test "a peer that lies about a magnet link's description only holds it up once" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        let e = open_engine("a", 1)?
+        e.handle(.Add { what: "magnet:?xt=urn:btih:a9993e364706816aba3e25717850c26c9cd0d89d", dir: "/dl" })
+        for s in 1..3u64 { fake_peer(mut e, s) }
+        for p in 0..2u64 { e.peers[p].metadata_id = 1 }
+        e.peers[0].metadata_size = 77
+        e.peers[1].metadata_size = 3
+        for _ in 0..12 {
+            e.now += SECOND
+            for p in 0..2u64 { e.request_metadata(p) }
+            e.tend_metadata(0)
+        }
+        e.request_metadata(0)
+        e.request_metadata(1)
+        assert e.torrents[0].meta_from == 2 && e.torrents[0].meta_data.len() == 3
+        // What the other one sends doesn't count, and wrong data has a culprit.
+        let part = "d8:msg_typei1e5:piecei0e10:total_sizei3ee"
+        e.on_metadata(0, 0, std.bytes.of_str("${part}xyz"))
+        assert !e.torrents[0].meta_parts.is_empty()
+        e.on_metadata(1, 0, std.bytes.of_str("${part}xyz"))
+        assert e.peers[1].dead && e.torrents[0].banned == [std.sys.SocketAddr.localhost(2)]
+        e.peers[0].dead = true
+        e.shut_down()
+    }
+}
+
 test "strangers can't name addresses on the user's own network" {
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
         let e = open_engine("a", 1)?

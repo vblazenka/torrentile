@@ -145,6 +145,8 @@ fn Engine.on_have(mut e: Engine, p: u64, t: u64, piece: u32) -> bool {
 
 fn Engine.on_bitfield(mut e: Engine, p: u64, t: u64, bits: [u8]) -> bool {
     if !e.torrents[t].known {
+        // More than the largest description has pieces.
+        if bits.len() > bloodrent.meta.MAX_INFO_LEN / 160 + 1 { return false }
         e.peers[p].early_bits = bits.to_vec()
         return true
     }
@@ -175,6 +177,7 @@ fn Engine.on_block(mut e: Engine, p: u64, t: u64, b: bloodrent.wire.Block, data:
     e.peers[p].down.add(data.len())
     e.torrents[t].down.add(data.len())
     if !e.torrents[t].can_transfer() { return true }
+    if e.peers[p].suspect && !e.torrents[t].picker.is_alone(b.piece.to_u64(), e.peers[p].serial) { return true }
     let result = e.torrents[t].picker.receive(b, data, e.peers[p].serial)
     if result is .Unwanted { return true }
     e.torrents[t].downloaded += data.len()
@@ -195,6 +198,7 @@ fn Engine.cancel_elsewhere(mut e: Engine, p: u64, b: bloodrent.wire.Block) {
 /// Checks a finished piece, writes it and tells everyone.
 fn Engine.finish_piece(mut e: Engine, t: u64, move piece: bloodrent.pieces.Partial) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     if !e.torrents[t].info.verify(piece.piece, piece.data) { return e.blame(t, piece.senders) }
+    if piece.senders.len() == 1 && e.peer_index(piece.senders[0]) is .Some(q) { e.peers[q].suspect = false }
     let id = e.torrents[t].id
     if !e.torrents[t].write_piece(piece.piece, piece.data) { return e.close_peers_of(id) }
     let complete = e.torrents[t].is_complete()
@@ -214,13 +218,16 @@ fn Engine.finish_piece(mut e: Engine, t: u64, move piece: bloodrent.pieces.Parti
     }
 }
 
-/// A piece had the wrong hash. A peer that sent all of it is surely bad; one that keeps taking part in
-/// bad pieces probably is.
+/// A piece had the wrong hash. A peer that sent all of it is surely bad. Of several, any one may be, so
+/// each gets its next piece to itself, which settles it.
 fn Engine.blame(mut e: Engine, t: u64, senders: Vec<u64>) needs { std.sys.Net, std.sys.Poll } {
     for s in senders {
         let .Some(q) = e.peer_index(s) else { continue }
-        e.peers[q].strikes += 1
-        if senders.len() > 1 && e.peers[q].strikes < 3 { continue }
+        if senders.len() > 1 {
+            e.peers[q].suspect = true
+            e.take_back(q)
+            continue
+        }
         if e.peers[q].addr is .Some(addr) { e.torrents[t].ban(addr) }
         e.close(q)
     }
@@ -243,9 +250,16 @@ fn Engine.request_blocks(mut e: Engine, p: u64) {
     // Topped up in batches, so that not every block that arrives searches for one more.
     if held > depth * 3 / 4 || !e.torrents[t].can_transfer() { return }
     let blocks: Vec<bloodrent.wire.Block> = []
-    e.torrents[t].picker.pick(e.peers[p].has, depth - held, e.peers[p].pending, mut blocks)
+    if e.peers[p].suspect {
+        e.torrents[t].picker.pick_alone(e.peers[p].has, depth - held, e.peers[p].serial, mut blocks)
+    } else {
+        e.torrents[t].picker.pick(e.peers[p].has, depth - held, e.peers[p].pending, mut blocks)
+    }
     if blocks.is_empty() { return }
-    if held == 0 { e.peers[p].progress = e.now }
+    if held == 0 {
+        e.peers[p].progress = e.now
+        e.peers[p].started = e.now
+    }
     for b in blocks {
         bloodrent.wire.push_request(mut e.peers[p].tx, b)
         e.peers[p].pending.push(b)
@@ -256,22 +270,45 @@ fn Engine.on_extension_handshake(mut e: Engine, p: u64, t: u64, payload: [u8]) {
     let v = bloodrent.bencode.decode(payload) ?? return
     if v.get_text("v") is .Some(name) && !name.is_empty() { e.peers[p].client = bloodrent.text.printable(name, 40) }
     if v.get("m") is .Some(ids) && ids.get_u64("ut_metadata") is .Some(id) && id < 256 { e.peers[p].metadata_id = id.to_u8() }
-    e.peers[p].metadata_size = v.get_u64("metadata_size") ?? 0
+    let size = v.get_u64("metadata_size") ?? 0
+    e.peers[p].metadata_size = if size > bloodrent.meta.MAX_INFO_LEN { 0 } else { size }
     // The port an incoming peer listens on, so that we can call back later.
     if e.peers[p].incoming && e.peers[p].addr is .Some(from) && v.get_u64("p") is .Some(port) && port > 0 && port < 65536 {
         e.offer(t, from.with_port(port.to_u16()), true)
     }
 }
 
-/// Asks peer `p` for a part of a magnet link's description.
+/// Asks peer `p` for a part of a magnet link's description. All parts come from one peer at a time: if
+/// they are wrong it is clear who lied, and one that holds us up only does so once before the others
+/// get their turn.
 fn Engine.request_metadata(mut e: Engine, p: u64) {
     if e.peers[p].dead || e.peers[p].metadata_id == 0 || e.peers[p].metadata_size == 0 { return }
     let .Some(t) = e.find(e.peers[p].torrent) else { return }
     if e.torrents[t].known { return }
-    e.torrents[t].expect_metadata(e.peers[p].metadata_size, e.now)
-    if e.torrents[t].meta_data.len() != e.peers[p].metadata_size { return }
-    let .Some(part) = e.torrents[t].next_metadata_part(e.now) else { return }
-    e.send_metadata_message(p, 0, part, [])
+    let first = e.torrents[t].meta_parts.is_empty()
+    if first {
+        for q in e.peers {
+            let able = q.torrent == e.peers[p].torrent && !q.dead && q.metadata_id != 0 && q.metadata_size != 0
+            if able && q.meta_fails < e.peers[p].meta_fails { return }
+        }
+        e.torrents[t].expect_metadata(e.peers[p].metadata_size, e.peers[p].serial, e.now)
+    }
+    if e.torrents[t].meta_from != e.peers[p].serial { return }
+    for _ in 0..if first { 4u64 } else { 1u64 } {
+        let .Some(part) = e.torrents[t].next_metadata_part(e.now) else { return }
+        e.send_metadata_message(p, 0, part, [])
+    }
+}
+
+/// Turns to another peer when the one that is sending the description has gone or takes too long.
+fn Engine.tend_metadata(mut e: Engine, t: u64) {
+    if e.torrents[t].meta_parts.is_empty() { return }
+    let from = e.peer_index(e.torrents[t].meta_from)
+    let allowed = 60 + e.torrents[t].meta_parts.len() / 16
+    let in_time = e.now <= e.torrents[t].meta_progress + 10 * SECOND && e.now <= e.torrents[t].meta_since + allowed * SECOND
+    if from is .Some(_) && in_time { return }
+    if from is .Some(p) { e.peers[p].meta_fails += 1 }
+    e.torrents[t].forget_metadata()
 }
 
 /// Message `kind` of BEP 9: 0 asks for a part, 1 carries one, 2 refuses.
@@ -303,12 +340,17 @@ fn Engine.on_metadata(mut e: Engine, p: u64, t: u64, payload: [u8]) needs { std.
         let data = e.torrents[t].source.info_bytes.slice(from, std.num.min(from + bloodrent.wire.BLOCK_LEN, len))
         return e.send_metadata_message(p, 1, part, data)
     }
-    // It has none after all. The part is asked for again soon.
-    if kind == 2 { e.peers[p].metadata_size = 0 }
-    if kind != 1 || e.torrents[t].known || !e.torrents[t].receive_metadata(part, payload[v.to..]) { return }
+    if e.torrents[t].known || e.torrents[t].meta_from != e.peers[p].serial { return }
+    if kind == 2 {
+        // It has none after all.
+        e.peers[p].metadata_size = 0
+        return e.torrents[t].forget_metadata()
+    }
+    if kind != 1 || !e.torrents[t].receive_metadata(part, payload[v.to..], e.now) { return }
     let raw = std.mem.take(mut e.torrents[t].meta_data)
     e.torrents[t].forget_metadata()
     if bloodrent.meta.InfoHash.of(raw) != e.torrents[t].source.hash {
+        if e.peers[p].addr is .Some(addr) { e.torrents[t].ban(addr) }
         e.close(p)
         return
     }
