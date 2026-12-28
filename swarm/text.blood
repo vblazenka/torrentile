@@ -1,0 +1,50 @@
+/// Text for people.
+namespace bloodrent.text
+
+/// Up to `limit` bytes of `text` without control characters or marks that reorder what follows: names
+/// and messages from peers and trackers are untrusted.
+pub fn printable(text: str, limit: u64) -> str {
+    let out = ""
+    for c in text.chars() {
+        let n = c
+        if n < 0x20 || n >= 0x7f && n < 0xa0 || n >= 0x202a && n <= 0x202e || n >= 0x2066 && n <= 0x2069 { continue }
+        if out.len() + 4 > limit { break }
+        out.push_char(c)
+    }
+    out
+}
+
+/// `1.4 GB`, in powers of 1000 as the Finder counts.
+pub fn size(bytes: u64) -> str {
+    if bytes < 1000 { return "$bytes B" }
+    let units = ["kB", "MB", "GB", "TB", "PB"]
+    let scale: u64 = 1000
+    let u: u64 = 0
+    while u < 4 && bytes / scale >= 1000 {
+        scale *= 1000
+        u += 1
+    }
+    let whole = bytes / scale
+    if whole >= 100 || u == 0 { return "$whole ${units[u]}" }
+    "$whole.${bytes % scale * 10 / scale} ${units[u]}"
+}
+
+pub fn speed(bytes_per_second: u64) -> str { "${size(bytes_per_second)}/s" }
+
+/// `2h 5m`: the two largest units.
+pub fn duration(seconds: u64) -> str {
+    if seconds < 60 { return "${seconds}s" }
+    if seconds < 3600 { return "${seconds / 60}m ${seconds % 60}s" }
+    if seconds < 86400 { return "${seconds / 3600}h ${seconds / 60 % 60}m" }
+    if seconds < 86400 * 100 { return "${seconds / 86400}d ${seconds / 3600 % 24}h" }
+    "a long time"
+}
+
+/// `42.7%`. Never rounds up to 100% before everything is there.
+pub fn percent(part: u64, whole: u64) -> str {
+    if whole == 0 { return "0%" }
+    let permille = std.num.min(part, whole) / std.num.max(whole / 1000, 1)
+    if part >= whole { return "100%" }
+    let p = std.num.min(permille, 999)
+    "${p / 10}.${p % 10}%"
+}

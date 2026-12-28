@@ -1,0 +1,14 @@
+namespace bloodrent.text
+
+test "sizes, durations and percentages read naturally" {
+    assert size(999) == "999 B" && size(1_500) == "1 kB" && size(2_340_000) == "2.3 MB"
+    assert size(734_000_000) == "734 MB" && size(1_400_000_000) == "1.4 GB"
+    assert duration(59) == "59s" && duration(7500) == "2h 5m" && duration(90_000) == "1d 1h"
+    assert percent(0, 0) == "0%" && percent(427, 1000) == "42.7%"
+    assert percent(999_999_999, 1_000_000_000) == "99.9%" && percent(5, 5) == "100%"
+}
+
+test "control characters and direction marks are dropped" {
+    assert printable("a\nb\u{202e}c", 100) == "abc"
+    assert printable("abcdefgh", 6) == "abc"
+}
