@@ -1,0 +1,61 @@
+/// The files that a player can open, and the addresses it gets for them.
+namespace bloodrent.media
+
+/// The media type of a video or audio file, by its name. `.None` for anything else.
+pub fn type_of(path: str) -> Option<str> {
+    let dot = path.rfind(".") ?? return .None
+    let extension = path[dot + 1..].clone()
+    .Some(match std.text.ascii_lower_str(extension) {
+        // QuickTime's own type makes browsers save the file; the format is the same family.
+        "mp4" | "m4v" | "mov" => "video/mp4"
+        "webm" => "video/webm"
+        "mkv" => "video/x-matroska"
+        "avi" => "video/x-msvideo"
+        "mpg" | "mpeg" => "video/mpeg"
+        "ts" | "m2ts" | "mts" => "video/mp2t"
+        "wmv" => "video/x-ms-wmv"
+        "flv" => "video/x-flv"
+        "ogv" => "video/ogg"
+        "mp3" => "audio/mpeg"
+        "m4a" | "m4b" => "audio/mp4"
+        "aac" => "audio/aac"
+        "flac" => "audio/flac"
+        "wav" => "audio/wav"
+        "ogg" | "oga" | "opus" => "audio/ogg"
+        "wma" => "audio/x-ms-wma"
+        "mka" => "audio/x-matroska"
+        _ => return .None
+    })
+}
+
+/// Where a player finds file number `file` of torrent `torrent`. The name at the end is only for people:
+/// players show it as the title. It comes from a stranger, so all but the plainest characters are escaped.
+pub fn address(port: u16, token: str, torrent: u64, file: u64, path: str) -> str {
+    let name = std.path.file_name(path) ?? path.clone()
+    let dot = name.rfind(".") ?? name.len()
+    let out = "http://127.0.0.1:$port/$token/$torrent/$file/"
+    push_escaped(mut out, bloodrent.text.printable(name[..dot], 200))
+    push_escaped(mut out, name[dot..])
+    out
+}
+
+priv fn push_escaped(mut out: str, text: str) {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' {
+            out.push_byte(c)
+        } else {
+            out.push("%")
+            std.text.push_hex_u64(mut out, c.to_u64(), 2)
+        }
+    }
+}
+
+/// The torrent and file that `path` asks for, unless it doesn't begin with our secret.
+pub fn read_address(path: str, token: str) -> Option<(u64, u64)> {
+    let parts = std.text.split(path, "/")
+    if parts.len() != 5 || !parts[0].is_empty() || token.is_empty() || !std.crypto.ct_eq(parts[1], token) { return .None }
+    let torrent = std.num.parse_u64(parts[2]) ?? return .None
+    let file = std.num.parse_u64(parts[3]) ?? return .None
+    .Some((torrent, file))
+}

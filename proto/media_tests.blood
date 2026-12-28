@@ -1,0 +1,24 @@
+namespace bloodrent.media
+
+test "video and audio files are known by name" {
+    assert type_of("a/b.MP4") == .Some("video/mp4") && type_of("x.tar.flac") == .Some("audio/flac")
+    for other in ["", "mp4", "a.html", "a.mp4.exe", "a.svg", "a.pdf", "dir.mp4/readme"] { assert type_of(other) is .None }
+}
+
+test "a stranger's file name can't break out of the address, and the address is read back" {
+    let evil = "dir/a\"b' $(rm) ;&?#%/é\r\nHost: x..\u{202e}.mp4"
+    let url = address(7, "secret", 3, 12, evil)
+    assert url == "http://127.0.0.1:7/secret/3/12/%c3%a9Host%3a%20x...mp4"
+    assert read_address(url["http://127.0.0.1:7".len()..], "secret") == .Some((3u64, 12u64))
+    let long = ""
+    for _ in 0..500u64 { long.push("x") }
+    let far = address(7, "secret", 3, 12, "$long.mkv")
+    assert far.len() < 250 && far.ends_with("x.mkv")
+}
+
+test "an address without the secret, or with anything odd in it, leads nowhere" {
+    for bad in ["", "/", "/secret", "/secret/1/2", "/Secret/1/2/a", "/secre/1/2/a", "/secret1/1/2/a", "//1/2/a", "/secret/1/2/a/b", "/secret/-1/2/a", "/secret/1/x/a", "x/secret/1/2/a", "/secret/99999999999999999999/2/a", "/%73ecret/1/2/a"] {
+        assert read_address(bad, "secret") is .None
+    }
+    assert read_address("//1/2/a", "") is .None
+}

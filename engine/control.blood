@@ -154,6 +154,7 @@ fn Engine.want_again(mut e: Engine, t: u64) needs { std.sys.Net, std.sys.Poll } 
 
 fn Engine.remove(mut e: Engine, t: u64, delete_files: bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     e.leave(t)
+    e.close_players_of(e.torrents[t].id)
     bloodrent.resume.forget(e.state_dir, e.torrents[t].source.hash) catch {
         err => e.notices.push("${bloodrent.text.printable(e.torrents[t].source.name, 60)} will be back at the next start: ${err.kind.message()}")
     }
@@ -198,6 +199,7 @@ pub fn Engine.shut_down(mut e: Engine) needs { std.sys.Fs, std.sys.Net, std.sys.
     // Connections that have not said yet which torrent they want.
     for p in 0..e.peers.len() { e.close(p) }
     e.peers.clear()
+    e.dismiss_players()
     e.leave_dht()
     if e.listener is .Some(fd) {
         e.unwatch(fd)

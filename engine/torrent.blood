@@ -244,8 +244,17 @@ pub fn Torrent.check_next(mut t: Torrent, mut buffer: std.bytes.Bytes) needs { s
 pub fn Torrent.read_block(mut t: Torrent, b: bloodrent.wire.Block, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
     let before = out.len()
     bloodrent.wire.push_piece_head(mut out, b)
+    if t.read(b.piece.to_u64() * t.info.piece_len + b.begin.to_u64(), b.len.to_u64(), mut out) { return true }
+    out.truncate(before)
+    false
+}
+
+/// Appends `len` bytes from byte `at` on to `out`. Returns false, with `out` as it was, when the torrent
+/// had to stop.
+pub fn Torrent.read(mut t: Torrent, at: u64, len: u64, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs } {
+    let before = out.len()
     try {
-        t.store.read(t.info, b.piece.to_u64() * t.info.piece_len + b.begin.to_u64(), b.len.to_u64(), mut out)?
+        t.store.read(t.info, at, len, mut out)?
         true
     } catch {
         e => {

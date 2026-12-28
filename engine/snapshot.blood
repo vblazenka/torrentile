@@ -75,6 +75,7 @@ fn Engine.detail(e: Engine, t: u64) -> bloodrent.view.Detail {
             index: i, chosen: place.is_chosen(), path: bloodrent.text.printable(f.path, 500), size: f.len
             // What is in the side file is not in the user's folder.
             done: if place == .Aside || place == .Due { 0 } else { x.done_between(f.offset, f.offset + f.len) }
+            address: e.play_address(t, i)
         })
     }
     let peers: Vec<bloodrent.view.Peer> = []

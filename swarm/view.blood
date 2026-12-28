@@ -48,6 +48,8 @@ pub struct File {
     pub path: str
     pub size: u64
     pub done: u64
+    /// Where a player finds it, or empty when it is no video or audio file.
+    pub address: str = ""
 }
 
 pub struct Peer {
