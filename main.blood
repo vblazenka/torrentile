@@ -11,6 +11,8 @@ const HELP: str = """
       --no-window      download without a window, print progress, and exit when done
       --seed           with --no-window: go on sharing until interrupted
       --no-dht         find peers only through trackers and other peers
+      --allow-private-trackers
+                       also use HTTP trackers on your own network
       --help           show this text
     """
 
@@ -28,6 +30,8 @@ struct Options {
     /// Without a window: keep going when everything is complete.
     seed: bool = false
     dht: bool = true
+    /// Off by default, so that a torrent can't make us send requests to devices on the user's network.
+    private_trackers: bool = false
     help: bool = false
     add: Vec<str> = []
 }
@@ -45,6 +49,8 @@ fn parse_options(args: Vec<str>, home: str) -> Options fails { BadUsage } {
             o.seed = true
         } else if a == "--no-dht" {
             o.dht = false
+        } else if a == "--allow-private-trackers" {
+            o.private_trackers = true
         } else if a == "--help" || a == "-h" {
             o.help = true
         } else if a.starts_with("--") {
@@ -70,31 +76,33 @@ pub fn main() -> u8 {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio
         std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live
         bloodrent.engine.Names.Live, http.DnsLookup, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live
-        // Most trackers still use plain HTTP.
-        http.ClientFetch(http.ClientFetchConfig { allow_http: true }), std.tasks.PoolTasks
+        std.tasks.PoolTasks
     } {
         let home = std.sys.Env.var("HOME") ?? "."
-        let options = parse_options(std.os.args(), home) catch {
-            BadUsage { message } => {
-                std.sys.Stdio.eprintln("bloodrent: $message\n\n$HELP")
-                return 2
-            }
-        }
+        let options = parse_options(std.os.args(), home) catch { BadUsage { message } => return explain_usage(message) }
         if options.help {
             say(HELP)
             return 0
         }
-        run(options, home) catch {
-            std.sys.IoError { kind, path } => {
-                std.sys.Stdio.eprintln("bloodrent: $path: ${kind.message()}")
-                1
-            }
-            std.os.Errno { code } => {
-                std.sys.Stdio.eprintln("bloodrent: could not start (error $code)")
-                1
+        // Most trackers still use plain HTTP.
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: options.private_trackers }) } {
+            run(options, home) catch {
+                std.sys.IoError { kind, path } => {
+                    std.sys.Stdio.eprintln("bloodrent: $path: ${kind.message()}")
+                    1
+                }
+                std.os.Errno { code } => {
+                    std.sys.Stdio.eprintln("bloodrent: could not start (error $code)")
+                    1
+                }
             }
         }
     }
+}
+
+fn explain_usage(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("bloodrent: $message\n\n$HELP")
+    2
 }
 
 fn run(options: Options, home: str) -> u8 needs { bloodrent.engine.Names, http.Client, ui.WindowHost, ui.desktop.Host, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
