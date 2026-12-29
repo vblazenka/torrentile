@@ -140,8 +140,10 @@ test "the question keeps the keyboard to itself" {
         let _ = sent(mut s)
         r.key(mut s, .Space)
         r.key(mut s, .Down)
+        s.removing = .Some(Removal { id: 2, name: "b", trash: true })
+        // Asking again would start with the box unticked.
         r.key(mut s, .Backspace)
-        assert sent(mut s) == "" && s.removing is .Some(_)
+        assert sent(mut s) == "" && s.removing is .Some(asked) && asked.trash
     }
 }
 

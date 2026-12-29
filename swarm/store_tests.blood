@@ -93,6 +93,57 @@ test "folders of a torrent that are left empty go away" {
     }
 }
 
+priv fn listing(name: str, paths: [str]) -> bloodrent.meta.Info {
+    let files: Vec<bloodrent.meta.File> = []
+    for p in paths { files.push(bloodrent.meta.File { path: p.clone(), offset: files.len() * 5, len: 5 }) }
+    let total = files.len() * 5
+    bloodrent.meta.Info { name: name.clone(), piece_len: 8, hashes: [], files: move files, total, private_only: false }
+}
+
+test "a folder that is called like a torrent's file is not the torrent's" {
+    for (file, folder) in [("Photos", "/dl/Photos"), ("album/extras", "/dl/album/extras")] {
+        provide { std.sys.MemFs, bloodrent.trash.Bin.Visible } {
+            let s = Store.new("/dl", "/state/x.parts")
+            std.sys.Fs.make_dir_all("$folder/2019")?
+            std.sys.write_text("$folder/2019/wedding.jpg", "mine")?
+            s.trash(listing("any", [file.clone()]))?
+            assert std.sys.Fs.read_text("$folder/2019/wedding.jpg")? == "mine"
+        }
+    }
+}
+
+test "a .DS_Store that the torrent brings doesn't take a file of the user along" {
+    for foreign in [true, false] {
+        provide { std.sys.MemFs, bloodrent.trash.Bin.Visible } {
+            let s = Store.new("/dl", "/state/x.parts")
+            let info = listing("film", ["film/.DS_Store", "film/film.mkv"])
+            s.write(info, 0, b"notesmovie")?
+            if foreign { std.sys.write_text("/dl/film/film.srt", "mine")? }
+            s.trash(info)?
+            assert std.sys.Fs.exists("/dl/film/film.srt")? == foreign
+            // By itself it would take the place of the one that the Trash has.
+            assert std.sys.Fs.exists("/dl/film/.DS_Store")? == foreign && !std.sys.Fs.exists("/trash/.DS_Store")?
+            assert std.sys.Fs.exists("/trash/film/film.mkv")? != foreign && !std.sys.Fs.exists("/dl/film/film.mkv")?
+        }
+    }
+}
+
+test "files behind a link to a folder go one by one, and the link and other files stay" {
+    provide { std.sys.MemFs, bloodrent.trash.Bin.Visible } {
+        let s = Store.new("/dl", "/state/x.parts")
+        let info = listing("show", ["show/a.txt", "show/season/b.txt", "show/season/c.txt"])
+        std.sys.Fs.make_dir_all("/dl/show")?
+        std.sys.Fs.make_dir_all("/elsewhere")?
+        std.sys.Fs.symlink("/elsewhere", "/dl/show/season")?
+        s.write(info, 0, b"aaaaabbbbbccccc")?
+        std.sys.write_text("/dl/show/notes.txt", "mine")?
+        s.trash(info)?
+        assert std.sys.Fs.read_text("/dl/show/notes.txt")? == "mine" && std.sys.Fs.lstat("/dl/show/season")?.kind == .Symlink
+        for name in ["a.txt", "b.txt", "c.txt"] { assert std.sys.Fs.exists("/trash/$name")? }
+        assert !std.sys.Fs.exists("/elsewhere/b.txt")?
+    }
+}
+
 /// Three files of 10 bytes in pieces of 8, so that each piece but the last spans two files.
 priv fn trio() -> bloodrent.meta.Info {
     bloodrent.meta.Info {

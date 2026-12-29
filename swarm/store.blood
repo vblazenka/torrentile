@@ -303,28 +303,26 @@ priv fn stamp_of(path: str) -> Stamp needs { std.sys.Fs } {
     if found is .Some(st) { Stamp { len: st.len, modified: st.modified.ns } } else { Stamp { len: 0, modified: 0 } }
 }
 
-/// Moves the torrent's files to the Trash. A folder that holds nothing else goes there whole, so that it can
+/// Moves the torrent's files to the Trash. A folder that holds no other files goes there whole, so that it can
 /// be put back whole. Otherwise what isn't ours stays, and only folders that are left empty go.
 pub fn Store.trash(mut s: Store, info: bloodrent.meta.Info) needs { bloodrent.trash.Bin, std.sys.Fs } fails { std.sys.IoError } {
     s.delete_side()?
     let there: Vec<str> = []
-    // The first part of every path, and how many files there are below it.
-    let tops: Vec<(str, u64)> = []
-    let seen = Set.new<FileId>()
+    // The first part of every path that has a folder, and which files below it are ours.
+    let tops: Vec<(str, Set<FileId>)> = []
     let folders: Vec<str> = []
     for i in 0..info.files.len() {
         let f = info.files[i]
         if f.pad || s.place(i).is_aside() { continue }
         let path = std.path.join(s.dir, f.path)
-        if std.sys.Fs.exists(path)? {
+        // Whoever made the torrent chose the name, and the user may have a folder that is called the same.
+        if is_file(path)? {
             there.push(f.path.clone())
-            let slash = f.path.find("/") ?? f.path.len()
-            let top = f.path[..slash].clone()
-            if tops.find_index({ t => t.0 == top }) is .None { tops.push((top.clone(), 0)) }
-            // `A` and `a` are one file on most Macs.
-            let st = std.sys.Fs.stat(path)?
-            if slash < f.path.len() && (st.inode == 0 || seen.insert(FileId { dev: st.dev, inode: st.inode })) {
-                for t in mut tops { if t.0 == top { t.1 += 1 } }
+            if (try f.path.find("/")).ok() is .Some(slash) {
+                let top = f.path[..slash].clone()
+                if tops.find_index({ t => t.0 == top }) is .None { tops.push((top.clone(), Set.new())) }
+                let st = std.sys.Fs.stat(path)?
+                for t in mut tops { if t.0 == top { t.1.insert(FileId { dev: st.dev, inode: st.inode }) } }
             }
         }
         let folder = f.path.clone()
@@ -336,40 +334,49 @@ pub fn Store.trash(mut s: Store, info: bloodrent.meta.Info) needs { bloodrent.tr
     }
     for (top, ours) in tops {
         let whole = std.path.join(s.dir, top)
-        // Files are counted, because some disks spell the é of a name differently than the torrent does. A
-        // link to a folder would go without what is in it.
-        if ours > 0 && std.sys.Fs.lstat(whole)?.kind == .Dir && count_files(whole, ours + 1) == ours {
-            bloodrent.trash.Bin.put(whole)?
-            continue
-        }
-        for p in there {
-            let path = std.path.join(s.dir, p)
-            if (p == top || p.starts_with("$top/")) && std.sys.Fs.exists(path)? { bloodrent.trash.Bin.put(path)? }
-        }
+        if holds_only(whole, ours) { bloodrent.trash.Bin.put(whole)? }
+    }
+    for p in there {
+        let path = std.path.join(s.dir, p)
+        // The Trash has a `.DS_Store` of its own, which knows where everything came from. macOS mixes the two up
+        // and can lose both.
+        if std.text.eq_ignore_ascii_case(std.path.file_name(p) ?? "", ".DS_Store") { continue }
+        // It may have gone with its folder, or under another spelling: `A` and `a` are one file on most Macs.
+        if is_file(path)? { bloodrent.trash.Bin.put(path)? }
     }
     // Longest first, so a folder is empty by the time its turn comes. `list` guards the removal:
     // `remove` also fails on a folder that isn't empty, but a user's file must not depend on that.
     folders.sort_by({ a, b => b.len().cmp(a.len()) })
     for folder in folders {
         let path = std.path.join(s.dir, folder)
-        let empty = try { std.sys.Fs.list(path)?.is_empty() } catch { std.sys.IoError { .. } => false }
+        // A link to a folder is the user's doing.
+        let empty = try { std.sys.Fs.lstat(path)?.kind == .Dir && std.sys.Fs.list(path)?.is_empty() } catch { std.sys.IoError { .. } => false }
         if empty { std.sys.Fs.remove(path)? }
     }
 }
 
-/// How many files are in `folder` and the folders in it, or at least `enough`. What can't be looked into
-/// counts as a file, and so does a link.
-priv fn count_files(folder: str, enough: u64) -> u64 needs { std.sys.Fs } {
-    let n: u64 = 0
-    let left: Vec<str> = [folder.clone()]
-    while (try left.pop()).ok() is .Some(next) {
-        let entries = std.sys.Fs.list(next) catch { std.sys.IoError { .. } => return enough }
-        for e in entries {
-            // Finder's notes on how it shows a folder.
-            if e.name == ".DS_Store" { continue }
-            if e.kind == .Dir { left.push(std.path.join(next, e.name)) } else { n += 1 }
-            if n >= enough { return n }
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind == .File
+}
+
+/// Whether `folder` holds all of `ours` and no other file. Files are told apart by what the disk calls them,
+/// because some disks spell the é of a name differently than the torrent does. In doubt the answer is no: about
+/// a link, a file with several hard links, and what can't be looked into. Empty folders don't count.
+priv fn holds_only(folder: str, ours: Set<FileId>) -> bool needs { std.sys.Fs } {
+    try {
+        if std.sys.Fs.lstat(folder)?.kind != .Dir { return false }
+        let n: u64 = 0
+        let left: Vec<str> = [folder.clone()]
+        while (try left.pop()).ok() is .Some(next) {
+            for e in std.sys.Fs.list(next)? {
+                let path = std.path.join(next, e.name)
+                let st = std.sys.Fs.lstat(path)?
+                if st.kind == .Dir { left.push(move path); continue }
+                if st.kind == .File && st.inode != 0 && st.nlink <= 1 && ours.contains(FileId { dev: st.dev, inode: st.inode }) { n += 1; continue }
+                // Finder's notes on how it shows a folder.
+                if st.kind != .File || e.name != ".DS_Store" { return false }
+            }
         }
-    }
-    n
+        n > 0 && n == ours.len()
+    } catch { std.sys.IoError { .. } => false }
 }
