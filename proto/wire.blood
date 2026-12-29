@@ -1,5 +1,5 @@
 /// The peer wire protocol: handshake, messages and the extension protocol (BEP 3, 9, 10 and 11).
-namespace bloodrent.wire
+namespace torrentile.wire
 
 pub const HANDSHAKE_LEN: u64 = 68
 priv const PROTOCOL: str = "\x13BitTorrent protocol"
@@ -20,7 +20,7 @@ pub enum Error { NotBitTorrent, TooLong, Malformed }
 
 @derive(Copy)
 pub struct Handshake {
-    pub hash: bloodrent.meta.InfoHash
+    pub hash: torrentile.meta.InfoHash
     pub peer_id: [u8; 20]
     /// The peer speaks the extension protocol (BEP 10).
     pub extended: bool
@@ -52,7 +52,7 @@ pub enum Message {
     Other(u8)
 }
 
-pub fn push_handshake(mut out: std.bytes.Bytes, hash: bloodrent.meta.InfoHash, peer_id: [u8; 20]) {
+pub fn push_handshake(mut out: std.bytes.Bytes, hash: torrentile.meta.InfoHash, peer_id: [u8; 20]) {
     out.push_str(PROTOCOL)
     // Byte 5, bit 0x10: the extension protocol.
     out.push_bytes(b"\x00\x00\x00\x00\x00\x10\x00\x00")
@@ -68,8 +68,8 @@ pub fn parse_handshake(rx: [u8]) -> Option<Handshake> fails { Error } {
         if rx[i] != PROTOCOL.byte(i) { fail .NotBitTorrent }
     }
     if rx.len() < HANDSHAKE_LEN { return .None }
-    let .Some(hash) = bloodrent.meta.InfoHash.from_slice(rx[28..48]) else { return .None }
-    let .Some(id) = bloodrent.meta.InfoHash.from_slice(rx[48..68]) else { return .None }
+    let .Some(hash) = torrentile.meta.InfoHash.from_slice(rx[28..48]) else { return .None }
+    let .Some(id) = torrentile.meta.InfoHash.from_slice(rx[48..68]) else { return .None }
     .Some(Handshake { hash, peer_id: id.bytes, extended: rx[25] & 0x10 != 0 })
 }
 

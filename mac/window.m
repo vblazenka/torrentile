@@ -7,10 +7,10 @@
 #define CENTER_Y 38
 #define STEP 20
 
-@interface BloodrentButtons : NSObject
+@interface TorrentileButtons : NSObject
 @end
 
-@implementation BloodrentButtons {
+@implementation TorrentileButtons {
     bool _moving;
     bool _waiting;
 }
@@ -49,10 +49,10 @@
 @end
 
 // Call it once there is a window.
-void bloodrent_window_place_buttons(void) {
-    static BloodrentButtons *buttons;
+void torrentile_window_place_buttons(void) {
+    static TorrentileButtons *buttons;
     if (buttons) return;
-    buttons = [BloodrentButtons new];
+    buttons = [TorrentileButtons new];
     for (NSWindow *window in NSApp.windows) {
         NSButton *close = [window standardWindowButton:NSWindowCloseButton];
         if (!close || !(window.styleMask & NSWindowStyleMaskFullSizeContentView)) continue;

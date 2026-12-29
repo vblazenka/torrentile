@@ -1,13 +1,13 @@
-namespace bloodrent.store
+namespace torrentile.store
 
-priv fn album() -> bloodrent.meta.Info {
-    bloodrent.meta.Info {
+priv fn album() -> torrentile.meta.Info {
+    torrentile.meta.Info {
         name: "album", piece_len: 8, hashes: [], total: 18, private_only: false
         files: [
-            bloodrent.meta.File { path: "album/a.txt", offset: 0, len: 5 }
-            bloodrent.meta.File { path: "album/empty", offset: 5, len: 0 }
-            bloodrent.meta.File { path: "album/.pad/3", offset: 5, len: 3, pad: true }
-            bloodrent.meta.File { path: "album/sub/b.txt", offset: 8, len: 10 }
+            torrentile.meta.File { path: "album/a.txt", offset: 0, len: 5 }
+            torrentile.meta.File { path: "album/empty", offset: 5, len: 0 }
+            torrentile.meta.File { path: "album/.pad/3", offset: 5, len: 3, pad: true }
+            torrentile.meta.File { path: "album/sub/b.txt", offset: 8, len: 10 }
         ]
     }
 }
@@ -51,7 +51,7 @@ test "empty files are created" {
 }
 
 /// Moves to a folder called `/trash`, so that one can see what came as a whole.
-layer bloodrent.trash.Bin.Visible: bloodrent.trash.Bin needs { std.sys.Fs } {
+layer torrentile.trash.Bin.Visible: torrentile.trash.Bin needs { std.sys.Fs } {
     fn put(path: str) fails { std.sys.IoError } {
         std.sys.Fs.make_dir_all("/trash")?
         std.sys.Fs.rename(path, "/trash/${std.path.file_name(path) ?? "?"}")?
@@ -60,7 +60,7 @@ layer bloodrent.trash.Bin.Visible: bloodrent.trash.Bin needs { std.sys.Fs } {
 
 test "a torrent's folder goes to the Trash whole, unless it holds files that are not its own" {
     for foreign in [true, false] {
-        provide { std.sys.MemFs, bloodrent.trash.Bin.Visible } {
+        provide { std.sys.MemFs, torrentile.trash.Bin.Visible } {
             let s = Store.new("/dl", "/state/x.parts")
             let info = album()
             s.write(info, 0, b"hello\x00\x00\x00world, bye")?
@@ -84,7 +84,7 @@ test "a torrent's folder goes to the Trash whole, unless it holds files that are
 }
 
 test "folders of a torrent that are left empty go away" {
-    provide { std.sys.MemFs, bloodrent.trash.Bin.Visible } {
+    provide { std.sys.MemFs, torrentile.trash.Bin.Visible } {
         let s = Store.new("/dl", "/state/x.parts")
         s.write(album(), 0, b"hello\x00\x00\x00world, bye")?
         std.sys.write_text("/dl/album/notes.txt", "mine")?
@@ -93,16 +93,16 @@ test "folders of a torrent that are left empty go away" {
     }
 }
 
-priv fn listing(name: str, paths: [str]) -> bloodrent.meta.Info {
-    let files: Vec<bloodrent.meta.File> = []
-    for p in paths { files.push(bloodrent.meta.File { path: p.clone(), offset: files.len() * 5, len: 5 }) }
+priv fn listing(name: str, paths: [str]) -> torrentile.meta.Info {
+    let files: Vec<torrentile.meta.File> = []
+    for p in paths { files.push(torrentile.meta.File { path: p.clone(), offset: files.len() * 5, len: 5 }) }
     let total = files.len() * 5
-    bloodrent.meta.Info { name: name.clone(), piece_len: 8, hashes: [], files: move files, total, private_only: false }
+    torrentile.meta.Info { name: name.clone(), piece_len: 8, hashes: [], files: move files, total, private_only: false }
 }
 
 test "a folder that is called like a torrent's file is not the torrent's" {
     for (file, folder) in [("Photos", "/dl/Photos"), ("album/extras", "/dl/album/extras")] {
-        provide { std.sys.MemFs, bloodrent.trash.Bin.Visible } {
+        provide { std.sys.MemFs, torrentile.trash.Bin.Visible } {
             let s = Store.new("/dl", "/state/x.parts")
             std.sys.Fs.make_dir_all("$folder/2019")?
             std.sys.write_text("$folder/2019/wedding.jpg", "mine")?
@@ -114,7 +114,7 @@ test "a folder that is called like a torrent's file is not the torrent's" {
 
 test "a .DS_Store that the torrent brings doesn't take a file of the user along" {
     for foreign in [true, false] {
-        provide { std.sys.MemFs, bloodrent.trash.Bin.Visible } {
+        provide { std.sys.MemFs, torrentile.trash.Bin.Visible } {
             let s = Store.new("/dl", "/state/x.parts")
             let info = listing("film", ["film/.DS_Store", "film/film.mkv"])
             s.write(info, 0, b"notesmovie")?
@@ -129,7 +129,7 @@ test "a .DS_Store that the torrent brings doesn't take a file of the user along"
 }
 
 test "files behind a link to a folder go one by one, and the link and other files stay" {
-    provide { std.sys.MemFs, bloodrent.trash.Bin.Visible } {
+    provide { std.sys.MemFs, torrentile.trash.Bin.Visible } {
         let s = Store.new("/dl", "/state/x.parts")
         let info = listing("show", ["show/a.txt", "show/season/b.txt", "show/season/c.txt"])
         std.sys.Fs.make_dir_all("/dl/show")?
@@ -145,13 +145,13 @@ test "files behind a link to a folder go one by one, and the link and other file
 }
 
 /// Three files of 10 bytes in pieces of 8, so that each piece but the last spans two files.
-priv fn trio() -> bloodrent.meta.Info {
-    bloodrent.meta.Info {
+priv fn trio() -> torrentile.meta.Info {
+    torrentile.meta.Info {
         name: "t", piece_len: 8, hashes: Vec.filled<u8>(80, 0), total: 30, private_only: false
         files: [
-            bloodrent.meta.File { path: "t/a", offset: 0, len: 10 }
-            bloodrent.meta.File { path: "t/b", offset: 10, len: 10 }
-            bloodrent.meta.File { path: "t/c", offset: 20, len: 10 }
+            torrentile.meta.File { path: "t/a", offset: 0, len: 10 }
+            torrentile.meta.File { path: "t/b", offset: 10, len: 10 }
+            torrentile.meta.File { path: "t/c", offset: 20, len: 10 }
         ]
     }
 }
@@ -160,7 +160,7 @@ test "a file left out never appears, and gets its data when it is chosen after a
     provide { std.sys.MemFs } {
         let s = Store.new("/dl", "/state/x.parts")
         let info = trio()
-        let have = bloodrent.pieces.Bitfield.new(4)
+        let have = torrentile.pieces.Bitfield.new(4)
         s.skip(info, 0)
         s.skip(info, 2)
         for i in 0..3 { s.settle(info, i, have) }
@@ -192,10 +192,10 @@ test "a file left out never appears, and gets its data when it is chosen after a
 }
 
 test "leaving out a file keeps the data it has, but never touches a file that isn't ours" {
-    provide { std.sys.MemFs, bloodrent.trash.Bin.Shredder } {
+    provide { std.sys.MemFs, torrentile.trash.Bin.Shredder } {
         let s = Store.new("/dl", "/state/x.parts")
         let info = trio()
-        let have = bloodrent.pieces.Bitfield.new(4)
+        let have = torrentile.pieces.Bitfield.new(4)
         s.write(info, 0, b"aaaaaaaa")?
         let _ = have.set(0)
         std.sys.write_text("/dl/t/c", "mine")?
@@ -210,7 +210,7 @@ test "leaving out a file keeps the data it has, but never touches a file that is
         assert !s.is_lost(info, 0, have)
         std.sys.Fs.remove("/dl/t/a")?
         assert s.is_lost(info, 0, have) && !s.is_lost(info, 2, have)
-        s.settle(info, 0, bloodrent.pieces.Bitfield.new(4))
+        s.settle(info, 0, torrentile.pieces.Bitfield.new(4))
         assert s.places == [Place.Aside, .Chosen, .Aside]
         std.sys.write_text("/dl/t/a", "aaaaaaaaaa")?
         s.places[0] = .Kept

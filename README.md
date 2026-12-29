@@ -1,5 +1,5 @@
 <p align="center"><img src="docs/logo.png" width="128" height="128" alt=""></p>
-<h1 align="center">bloodrent</h1>
+<h1 align="center">Torrentile</h1>
 <p align="center">
   A BitTorrent client with a native window, written in <a href="https://blood-lang.org">Blood</a><br>
   without other dependencies than Blood's own packages.
@@ -12,26 +12,26 @@
 ## Run it
 
 ```sh
-packaging/make-app.sh          # builds build/bloodrent.app
-open build/bloodrent.app
+packaging/make-app.sh          # builds build/Torrentile.app
+open build/Torrentile.app
 ```
 
 Or without the app bundle:
 
 ```sh
-blood build -o bloodrent
-./bloodrent                                  # the window
-./bloodrent file.torrent 'magnet:?xt=…'      # the window, with these added
-./bloodrent --no-window file.torrent         # progress as text, ends when complete
-./bloodrent --help                           # all options
+blood build -o torrentile
+./torrentile                                  # the window
+./torrentile file.torrent 'magnet:?xt=…'      # the window, with these added
+./torrentile --no-window file.torrent         # progress as text, ends when complete
+./torrentile --help                           # all options
 ```
 
 Downloads go to `~/Downloads` unless you choose another folder at the bottom left of the window. The list of
-torrents and what is already downloaded are kept in `~/Library/Application Support/bloodrent`. Only one
+torrents and what is already downloaded are kept in `~/Library/Application Support/Torrentile`. Only one
 copy at a time can use that list; `--state FOLDER` gives another copy its own.
 
 Open the app once before you click a magnet link or double-click a torrent file, so that macOS learns what
-it opens. If another program opens torrent files instead, choose bloodrent under "Open with" in Finder's Get
+it opens. If another program opens torrent files instead, choose Torrentile under "Open with" in Finder's Get
 Info window.
 
 In the window: ⌘O adds torrent files, ↑ and ↓ select, Space pauses or resumes, Delete removes, and
@@ -75,7 +75,7 @@ in your folder. A file that you leave out after some of it has arrived stays as 
 
 Your IP address is visible to trackers, the DHT and every peer, as with any BitTorrent client.
 
-Players get the file from a small web server inside bloodrent. Only programs on this computer can reach it,
+Players get the file from a small web server inside Torrentile. Only programs on this computer can reach it,
 and only with an address that holds a secret, which changes with every start.
 
 ## How it is built

@@ -1,5 +1,5 @@
 /// The window's three columns, and the one in the middle: the field for links and the list of torrents.
-namespace bloodrent.ui
+namespace torrentile.ui
 
 /// Below this width the sidebar leaves out its words, so that names in the list stay readable.
 const ROOMY: f32 = 1060.0
@@ -84,7 +84,7 @@ priv fn Filter.none_text(f: Filter) -> str {
     }
 }
 
-priv fn torrent_row(mut v: ui.View<Msg>, t: bloodrent.view.Torrent, selected: bool) {
+priv fn torrent_row(mut v: ui.View<Msg>, t: torrentile.view.Torrent, selected: bool) {
     let st = v.style(ui.Style {
         radius: 14.0
         bg: .Some(if selected { color(RAISED) } else { ui.Color.clear() })
@@ -106,7 +106,7 @@ priv fn torrent_row(mut v: ui.View<Msg>, t: bloodrent.view.Torrent, selected: bo
     }
 }
 
-priv fn ring_button(mut v: ui.View<Msg>, t: bloodrent.view.Torrent) {
+priv fn ring_button(mut v: ui.View<Msg>, t: torrentile.view.Torrent) {
     let st = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.clear()), hover_bg: .Some(color(RULE)), pressed_bg: .Some(color(EDGE)) })
     v.stack("toggle", ui.Box { w: .Fixed { pt: RING }, h: .Fixed { pt: RING }, style: st }) { mut v =>
         v.on_click(.Toggle(t.id))

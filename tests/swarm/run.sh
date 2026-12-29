@@ -10,7 +10,7 @@ rig=tests/swarm; w=build/swarm; o=$w/out
 mkdir -p $w; rm -rf $o; mkdir $o
 http=http://127.0.0.1:17000/announce; udp=udp://127.0.0.1:17001
 bin=${1:-}
-if [ -z "$bin" ]; then bin=$w/bloodrent; blood build -o $bin | tail -1 || exit 1; fi
+if [ -z "$bin" ]; then bin=$w/torrentile; blood build -o $bin | tail -1 || exit 1; fi
 [ -f $w/film.torrent ] || python3 $rig/make_torrent.py --out $w --announce $http --announce $udp > $w/make.log || exit 1
 album=$(awk '/^album hash/{print $3}' $w/make.log)
 magnet="magnet:?xt=urn:btih:$album"; viaudp="&tr=udp%3A%2F%2F127.0.0.1%3A17001"; viahttp="&tr=http%3A%2F%2F127.0.0.1%3A17000%2Fannounce"

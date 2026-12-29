@@ -1,12 +1,12 @@
-namespace bloodrent.peer
+namespace torrentile.peer
 
 const BLOCK: u64 = 16384
 
-fn block(i: u64) -> bloodrent.wire.Block { bloodrent.wire.Block { piece: i.to_u32(), begin: 0, len: 16384 } }
+fn block(i: u64) -> torrentile.wire.Block { torrentile.wire.Block { piece: i.to_u32(), begin: 0, len: 16384 } }
 
 /// A peer that was asked for `n` blocks at `now`.
 fn asked(n: u64, now: u64) -> Peer {
-    let p = Peer { serial: 1, fd: -1, addr: .None, incoming: false, torrent: 1, phase: .Ready, opened: 0, heard: 0, spoke: 0, has: bloodrent.pieces.Bitfield.new(0) }
+    let p = Peer { serial: 1, fd: -1, addr: .None, incoming: false, torrent: 1, phase: .Ready, opened: 0, heard: 0, spoke: 0, has: torrentile.pieces.Bitfield.new(0) }
     for i in 0..n { p.ask(block(i), now) }
     p
 }

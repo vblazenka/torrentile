@@ -1,4 +1,4 @@
-namespace bloodrent.dht
+namespace torrentile.dht
 
 /// A DHT node that answers as BEP 5 says, knowing only the neighbours a real one would.
 struct Remote {
@@ -13,7 +13,7 @@ struct Remote {
 
 struct World {
     remotes: Vec<Remote>
-    hash: bloodrent.meta.InfoHash
+    hash: torrentile.meta.InfoHash
     now: u64
 }
 
@@ -25,7 +25,7 @@ fn world(n: u64) -> World {
     let remotes: Vec<Remote> = []
     for i in 0..n {
         let name = "remote $i"
-        remotes.push(Remote { id: bloodrent.meta.InfoHash.of(name).bytes, addr: remote_addr(i), knows: [], alive: true, announced: 0, asked: 0 })
+        remotes.push(Remote { id: torrentile.meta.InfoHash.of(name).bytes, addr: remote_addr(i), knows: [], alive: true, announced: 0, asked: 0 })
     }
     // As in a real routing table: up to 8 nodes for each length of shared prefix.
     for i in 0..n {
@@ -39,7 +39,7 @@ fn world(n: u64) -> World {
             }
         }
     }
-    World { remotes: move remotes, hash: bloodrent.meta.InfoHash.of(b"the torrent"), now: 1 }
+    World { remotes: move remotes, hash: torrentile.meta.InfoHash.of(b"the torrent"), now: 1 }
 }
 
 /// The indexes of the `count` remotes closest to `target` among `from`.
@@ -55,21 +55,21 @@ fn everyone(w: World) -> Vec<u64> { Vec.from_fn(w.remotes.len(), { i => i }) }
 fn is_holder(w: World, i: u64) -> bool { closest(w, everyone(w), w.hash.bytes, 8).contains(i) }
 
 /// Remote `i`'s answer to `query`. The 8 nodes closest to the torrent know its peers 9.9.9.1 and .2.
-fn answer(mut w: World, i: u64, query: [u8]) -> std.bytes.Bytes fails { bloodrent.bencode.Error } {
-    let q = bloodrent.bencode.decode(query)?
+fn answer(mut w: World, i: u64, query: [u8]) -> std.bytes.Bytes fails { torrentile.bencode.Error } {
+    let q = torrentile.bencode.decode(query)?
     assert q.get_text("y") == .Some("q") && q.get_u64("ro") == .Some(1)
     let .Some(args) = q.get("a") else { fail .Truncated }
     let name = q.get_text("q") ?? ""
     let token = "token $i"
     let out = std.bytes.Bytes.new()
     out.push_str("d1:rd2:id")
-    bloodrent.bencode.push_bytes(mut out, w.remotes[i].id)
+    torrentile.bencode.push_bytes(mut out, w.remotes[i].id)
     if name == "announce_peer" {
         assert args.get_text("token") == .Some(token) && args.get_bytes("info_hash") == .Some(w.hash.bytes[..].to_vec())
         w.remotes[i].announced = (args.get_u64("port") ?? 0).to_u16()
     } else {
         let wanted = args.get_bytes(if name == "get_peers" { "info_hash" } else { "target" }) ?? []
-        let .Some(target) = bloodrent.meta.InfoHash.from_slice(wanted) else { fail .Truncated }
+        let .Some(target) = torrentile.meta.InfoHash.from_slice(wanted) else { fail .Truncated }
         let nodes = std.bytes.Bytes.new()
         for j in closest(w, w.remotes[i].knows, target.bytes, 8) {
             nodes.push_bytes(w.remotes[j].id)
@@ -77,21 +77,21 @@ fn answer(mut w: World, i: u64, query: [u8]) -> std.bytes.Bytes fails { bloodren
             nodes.push_u16_be(7000 + j.to_u16())
         }
         out.push_str("5:nodes")
-        bloodrent.bencode.push_bytes(mut out, nodes)
+        torrentile.bencode.push_bytes(mut out, nodes)
         if name == "get_peers" {
             out.push_str("5:token")
-            bloodrent.bencode.push_str(mut out, token)
+            torrentile.bencode.push_str(mut out, token)
             if is_holder(w, i) { out.push_str("6:valuesl6:\x09\x09\x09\x01\x1b\x596:\x09\x09\x09\x02\x1b\x59e") }
         }
     }
     out.push_str("e1:t")
-    bloodrent.bencode.push_bytes(mut out, q.get_bytes("t") ?? [])
+    torrentile.bencode.push_bytes(mut out, q.get_bytes("t") ?? [])
     out.push_str("1:y1:re")
     out
 }
 
 /// Runs the network for `seconds` in steps of 100 ms.
-fn run(mut w: World, mut d: Dht, seconds: u64) fails { bloodrent.bencode.Error } {
+fn run(mut w: World, mut d: Dht, seconds: u64) fails { torrentile.bencode.Error } {
     for _ in 0..seconds * 10 {
         let mail = std.mem.take(mut d.outbox)
         for m in 0..mail.len() {
@@ -236,7 +236,7 @@ test "broken datagrams and strangers' queries change nothing" {
 test "answers with wrong types or sizes are survived" (seed: u64, mut t: std.Tape) {
     let (d, tx) = asking(remote_addr(1))
     let bodies = ["", "5:nodesi1e", "5:nodes25:aaaaaaaaaaaaaaaaaaaaaaaaa", "5:tokenli1ee6:valuesi3e", "6:valuesl1:ai1ele18:aaaaaaaaaaaaaaaaaae", "5:nodes26:zzzzzzzzzzzzzzzzzzzz\x7f\x00\x00\x01\x00\x01"]
-    d.search(bloodrent.meta.InfoHash.of(b"x"), .Some(1), 2)
+    d.search(torrentile.meta.InfoHash.of(b"x"), .Some(1), 2)
     d.receive(remote_addr(1), reply_with(tx, ""), 2)
     for step in 0..20u64 {
         if d.queries.is_empty() { break }
@@ -260,7 +260,7 @@ test "a flood of answers, contacts and searches stays within the limits" {
     assert d.contacts.len() == MAX_CONTACTS
     for i in 0..1200u64 {
         let name = "torrent $i"
-        d.search(bloodrent.meta.InfoHash.of(name), .None, 1)
+        d.search(torrentile.meta.InfoHash.of(name), .None, 1)
     }
     assert d.lookups.len() == MAX_SEARCHES + 1
     let most_asked: u64 = 0
@@ -277,7 +277,7 @@ test "a flood of answers, contacts and searches stays within the limits" {
         for _ in 0..16u64 {
             made += 1
             let name = "node $made"
-            nodes.push_bytes(bloodrent.meta.InfoHash.of(name).bytes)
+            nodes.push_bytes(torrentile.meta.InfoHash.of(name).bytes)
             nodes.push_u32_be(0x0b000000 + made.to_u32())
             nodes.push_u16_be(1)
         }
@@ -291,9 +291,9 @@ test "a flood of answers, contacts and searches stays within the limits" {
         let name = if ip.bits() > 0x0b000000 { "node ${ip.bits() - 0x0b000000}" } else { "contact ${ip.bits()}" }
         let out = std.bytes.Bytes.new()
         out.push_str("d1:rd2:id")
-        bloodrent.bencode.push_bytes(mut out, bloodrent.meta.InfoHash.of(name).bytes)
+        torrentile.bencode.push_bytes(mut out, torrentile.meta.InfoHash.of(name).bytes)
         out.push_str("5:nodes")
-        bloodrent.bencode.push_bytes(mut out, nodes)
+        torrentile.bencode.push_bytes(mut out, nodes)
         out.push_str("6:valuesl")
         out.push_bytes(values)
         out.push_str("ee1:t4:")

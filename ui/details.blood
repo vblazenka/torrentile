@@ -1,14 +1,14 @@
 /// The right column, about the selected torrent.
-namespace bloodrent.ui
+namespace torrentile.ui
 
 /// With the rule at its edge.
 const DETAILS_W: f32 = 406.0
 priv const PAD: f32 = 24.0
 
-fn details(mut v: ui.View<Msg>, s: State, t: bloodrent.view.Torrent) {
+fn details(mut v: ui.View<Msg>, s: State, t: torrentile.view.Torrent) {
     let st = v.style(ui.Style { bg: .Some(color(PANEL)) })
     // Between two selections, `detail` is still about the other one.
-    let detail: Option<bloodrent.view.Detail> = if s.snap.detail is .Some(d) && d.id == t.id { .Some(d.clone()) } else { .None }
+    let detail: Option<torrentile.view.Detail> = if s.snap.detail is .Some(d) && d.id == t.id { .Some(d.clone()) } else { .None }
     v.col("details", ui.Box { w: .Fixed { pt: DETAILS_W - 1.0 }, h: .Fill, pad: ui.Insets { left: 0.0, top: PAD, right: 0.0, bottom: 0.0 }, style: st }) { mut v =>
         v.col("head", ui.Box { pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
             line(mut v, "name", t.name, .Heading, INK)
@@ -41,7 +41,7 @@ fn details(mut v: ui.View<Msg>, s: State, t: bloodrent.view.Torrent) {
     }
 }
 
-priv fn figure(mut v: ui.View<Msg>, t: bloodrent.view.Torrent) {
+priv fn figure(mut v: ui.View<Msg>, t: torrentile.view.Torrent) {
     let percent = if t.size == 0 { "0%" } else { t.percent_text() }
     v.row("figure", ui.Box { h: .Fixed { pt: Type.Display.line() }, align: .End }) { mut v =>
         v.row("percent", ui.Box { align: .Baseline }) { mut v =>
@@ -54,8 +54,8 @@ priv fn figure(mut v: ui.View<Msg>, t: bloodrent.view.Torrent) {
             if t.size == 0 {
                 line(mut v, "size", if t.status == .FetchingInfo { "Size not known yet" } else { "" }, .Body, MUTED, .Fill, .Right)
             } else {
-                line(mut v, "done", bloodrent.text.size(t.done), .Strong, INK, .Fill, .Right)
-                line(mut v, "size", "of ${bloodrent.text.size(t.size)}", .Body, MUTED, .Fill, .Right)
+                line(mut v, "done", torrentile.text.size(t.done), .Strong, INK, .Fill, .Right)
+                line(mut v, "size", "of ${torrentile.text.size(t.size)}", .Body, MUTED, .Fill, .Right)
             }
         }
     }
@@ -96,12 +96,12 @@ priv fn note(mut v: ui.View<Msg>, text: str) {
     paragraph(mut v, "note", text, .Body, MUTED)
 }
 
-priv fn overview(mut v: ui.View<Msg>, s: State, t: bloodrent.view.Torrent, d: bloodrent.view.Detail) {
+priv fn overview(mut v: ui.View<Msg>, s: State, t: torrentile.view.Torrent, d: torrentile.view.Detail) {
     if !d.added.is_empty() { fact(mut v, "added", "Added", d.added) }
-    fact(mut v, "folder", "Folder", bloodrent.text.shorten(s.short_path(d.dir), 34))
+    fact(mut v, "folder", "Folder", torrentile.text.shorten(s.short_path(d.dir), 34))
     fact(mut v, "pieces", "Pieces", d.pieces_text())
-    fact(mut v, "down", "Downloaded", bloodrent.text.size(t.downloaded))
-    fact(mut v, "up", "Uploaded", if t.ratio().is_empty() { bloodrent.text.size(t.uploaded) } else { "${bloodrent.text.size(t.uploaded)}, ratio ${t.ratio()}" })
+    fact(mut v, "down", "Downloaded", torrentile.text.size(t.downloaded))
+    fact(mut v, "up", "Uploaded", if t.ratio().is_empty() { torrentile.text.size(t.uploaded) } else { "${torrentile.text.size(t.uploaded)}, ratio ${t.ratio()}" })
     fact(mut v, "peers", "Connected", if t.peers == 0 { "Nobody" } else { "${count(t.peers, "peer")}, ${count(t.seeds, "seed")}" })
     v.row("hash", ui.Box { h: .Fixed { pt: FACT_H }, gap: 16.0, align: .Center }) { mut v =>
         v.row("fact", ui.Box { align: .Center }) { mut v =>
@@ -123,9 +123,9 @@ priv fn fact(mut v: ui.View<Msg>, key: str, label: str, value: str) {
     }
 }
 
-fn bloodrent.view.Detail.pieces_text(d: bloodrent.view.Detail) -> str {
+fn torrentile.view.Detail.pieces_text(d: torrentile.view.Detail) -> str {
     if d.pieces == 0 { return "Not known yet" }
-    "${d.pieces_done} of ${d.pieces}, ${bloodrent.text.size(d.piece_len)} each"
+    "${d.pieces_done} of ${d.pieces}, ${torrentile.text.size(d.piece_len)} each"
 }
 
 priv const GRAPH_H: f32 = 64.0
@@ -136,7 +136,7 @@ priv fn speed_graph(mut v: ui.View<Msg>, h: History) {
     for n in h.up { peak = std.num.max(peak, n) }
     blank(mut v, "over-graph", 1.0, 12.0)
     v.row("legend", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-        line(mut v, "title", if peak == 0 { "Last minute" } else { "Last minute, up to ${bloodrent.text.speed(peak)}" }, .Caption, MUTED)
+        line(mut v, "title", if peak == 0 { "Last minute" } else { "Last minute, up to ${torrentile.text.speed(peak)}" }, .Caption, MUTED)
         icon(mut v, "down-icon", .Down, 12.0, ACCENT, 2.0)
         line(mut v, "down", "Download", .Caption, MUTED, .Hug)
         blank(mut v, "between", 4.0, 1.0)
@@ -189,7 +189,7 @@ priv fn rest(mut v: ui.View<Msg>, total: u64, max: u64) {
     }
 }
 
-priv fn files(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64) {
+priv fn files(mut v: ui.View<Msg>, d: torrentile.view.Detail, max: u64) {
     if d.files.is_empty() { return note(mut v, "The list of files has not arrived yet.") }
     let chosen: u64 = 0
     for f in d.files { if f.chosen { chosen += 1 } }
@@ -211,35 +211,35 @@ priv fn files(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64) {
 }
 
 /// Without its folders.
-fn bloodrent.view.File.name(f: bloodrent.view.File) -> str {
+fn torrentile.view.File.name(f: torrentile.view.File) -> str {
     let slash = f.path.rfind("/") ?? return f.path.clone()
     f.path[slash + 1..].clone()
 }
 
 /// `soundtrack · 78% of 212 MB`: the folder inside the torrent's own, then how much is here.
-fn bloodrent.view.File.state_text(f: bloodrent.view.File) -> str {
-    let size = bloodrent.text.size(f.size)
+fn torrentile.view.File.state_text(f: torrentile.view.File) -> str {
+    let size = torrentile.text.size(f.size)
     let state = if !f.chosen {
         "Skipped · $size"
     } else if f.done >= f.size {
         "Done · $size"
     } else {
-        "${bloodrent.text.percent(f.done, f.size).replace(".0%", "%")} of $size"
+        "${torrentile.text.percent(f.done, f.size).replace(".0%", "%")} of $size"
     }
     let first = f.path.find("/") ?? return state
     let last = f.path.rfind("/") ?? return state
     if first == last { return state }
     let folder = f.path[first + 1..last].clone()
-    "${bloodrent.text.shorten(folder, 24)} · $state"
+    "${torrentile.text.shorten(folder, 24)} · $state"
 }
 
-priv fn peers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64) {
+priv fn peers(mut v: ui.View<Msg>, d: torrentile.view.Detail, max: u64) {
     if d.peers.is_empty() { return note(mut v, "Nobody is connected.") }
     for i in 0..std.num.min(d.peers.len(), max) {
         let p = d.peers[i]
         entry(mut v, i, 48.0, { mut _v => }, without_port(p.address), INK, if p.client.is_empty() { "Unknown program" } else { p.client.clone() }, MUTED, { mut v =>
             v.row("numbers", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
-                line(mut v, "has", bloodrent.text.percent(p.permille, 1000), .Body, MUTED, .Fixed { pt: 46.0 }, .Right)
+                line(mut v, "has", torrentile.text.percent(p.permille, 1000), .Body, MUTED, .Fixed { pt: 46.0 }, .Right)
                 rate(mut v, "down", p.down, ACCENT)
                 rate(mut v, "up", p.up, SEEDING)
             }
@@ -250,22 +250,22 @@ priv fn peers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64) {
 
 /// A dash means that nothing is moving that way.
 priv fn rate(mut v: ui.View<Msg>, key: str, n: u64, ink: u32) {
-    line(mut v, key, if n == 0 { "–" } else { bloodrent.text.speed(n) }, .Body, if n == 0 { MUTED } else { ink }, .Fixed { pt: 68.0 }, .Right)
+    line(mut v, key, if n == 0 { "–" } else { torrentile.text.speed(n) }, .Body, if n == 0 { MUTED } else { ink }, .Fixed { pt: 68.0 }, .Right)
 }
 
-priv fn trackers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64) {
+priv fn trackers(mut v: ui.View<Msg>, d: torrentile.view.Detail, max: u64) {
     if d.trackers.is_empty() { return note(mut v, "This torrent names no trackers. Peers come from the DHT and from other peers.") }
     for i in 0..std.num.min(d.trackers.len(), max) {
         let t = d.trackers[i]
         entry(mut v, i, 52.0, { mut _v => }, t.host(), INK, t.state_text(), if t.failed { DANGER } else { MUTED }, { mut v =>
-            if t.next is .Some(n) { line(mut v, "next", "in ${bloodrent.text.duration(n)}", .Body, MUTED, .Hug, .Right) }
+            if t.next is .Some(n) { line(mut v, "next", "in ${torrentile.text.duration(n)}", .Body, MUTED, .Hug, .Right) }
         })
     }
     rest(mut v, d.trackers.len(), max)
 }
 
 /// `tracker.example.org`, which is what tells trackers apart.
-fn bloodrent.view.Tracker.host(t: bloodrent.view.Tracker) -> str {
+fn torrentile.view.Tracker.host(t: torrentile.view.Tracker) -> str {
     let scheme = t.url.find("://") ?? return t.url.clone()
     let from = scheme + 3
     let rest = t.url[from..]
@@ -279,7 +279,7 @@ fn without_port(address: str) -> str {
 }
 
 /// How many it knows of, once it answered; until then what it is doing.
-fn bloodrent.view.Tracker.state_text(t: bloodrent.view.Tracker) -> str {
+fn torrentile.view.Tracker.state_text(t: torrentile.view.Tracker) -> str {
     if t.status != "Working" { return t.status.clone() }
     if t.seeds is .Some(s) && t.leechers is .Some(l) { return "${count(s, "seed")}, $l downloading" }
     if t.seeds is .Some(s) { return count(s, "seed") }

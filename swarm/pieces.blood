@@ -1,5 +1,5 @@
 /// Which pieces a torrent has, and which blocks to ask for next.
-namespace bloodrent.pieces
+namespace torrentile.pieces
 
 /// One bit per piece, the first piece in the highest bit, as the wire protocol sends it.
 pub struct Bitfield {
@@ -112,7 +112,7 @@ pub struct Picker {
     priv random: std.rand.Rng
 }
 
-pub fn Picker.new(info: bloodrent.meta.Info, seed: u64) -> Picker {
+pub fn Picker.new(info: torrentile.meta.Info, seed: u64) -> Picker {
     let n = info.piece_count()
     Picker {
         have: Bitfield.new(n)
@@ -194,10 +194,10 @@ pub fn Picker.wants_from(p: Picker, has: Bitfield) -> bool {
     false
 }
 
-priv fn Picker.block(p: Picker, piece: u64, index: u64) -> bloodrent.wire.Block {
-    let begin = index * bloodrent.wire.BLOCK_LEN
-    let len = std.num.min(bloodrent.wire.BLOCK_LEN, p.piece_size(piece) - begin)
-    bloodrent.wire.Block { piece: piece.to_u32(), begin: begin.to_u32(), len: len.to_u32() }
+priv fn Picker.block(p: Picker, piece: u64, index: u64) -> torrentile.wire.Block {
+    let begin = index * torrentile.wire.BLOCK_LEN
+    let len = std.num.min(torrentile.wire.BLOCK_LEN, p.piece_size(piece) - begin)
+    torrentile.wire.Block { piece: piece.to_u32(), begin: begin.to_u32(), len: len.to_u32() }
 }
 
 /// Appends up to `count` blocks to request from a peer that has `has` and already owes us `pending`.
@@ -207,7 +207,7 @@ priv fn Picker.block(p: Picker, piece: u64, index: u64) -> bloodrent.wire.Block 
 /// from someone, and one slow peer could hold up the whole download, so blocks are asked for twice.
 ///
 /// The pieces in `avoid` are left to other peers.
-pub fn Picker.pick(mut p: Picker, has: Bitfield, count: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>, avoid: Vec<u64> = []) {
+pub fn Picker.pick(mut p: Picker, has: Bitfield, count: u64, pending: Vec<torrentile.wire.Block>, mut out: Vec<torrentile.wire.Block>, avoid: Vec<u64> = []) {
     let want = out.len() + count
     if !p.urgent.is_empty() { p.pick_urgent(has, want, pending, mut out, avoid) }
     for k in 0..p.partials.len() {
@@ -224,7 +224,7 @@ pub fn Picker.pick(mut p: Picker, has: Bitfield, count: u64, pending: Vec<bloodr
 
 /// Like `pick`, for a peer under suspicion after a piece with a wrong hash. It gets one piece to
 /// itself, so that the hash shows whether it sends good data. It gets none of `avoid`.
-pub fn Picker.pick_alone(mut p: Picker, has: Bitfield, count: u64, who: u64, mut out: Vec<bloodrent.wire.Block>, avoid: Vec<u64> = []) {
+pub fn Picker.pick_alone(mut p: Picker, has: Bitfield, count: u64, who: u64, mut out: Vec<torrentile.wire.Block>, avoid: Vec<u64> = []) {
     let want = out.len() + count
     if p.partials.find_index({ x => x.only == .Some(who) }) is .Some(k) { return p.take_missing(k, want, mut out) }
     let next = p.rarest(has, avoid)
@@ -239,7 +239,7 @@ pub fn Picker.pick_alone(mut p: Picker, has: Bitfield, count: u64, who: u64, mut
 }
 
 /// Appends blocks of the urgent pieces, in order, until `out` has `want`.
-priv fn Picker.pick_urgent(mut p: Picker, has: Bitfield, want: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>, avoid: Vec<u64> = []) {
+priv fn Picker.pick_urgent(mut p: Picker, has: Bitfield, want: u64, pending: Vec<torrentile.wire.Block>, mut out: Vec<torrentile.wire.Block>, avoid: Vec<u64> = []) {
     for s in p.urgent.clone() {
         let first = true
         for piece in s.from..std.num.min(s.to, p.have.len()) {
@@ -275,7 +275,7 @@ pub fn Picker.is_alone(p: Picker, piece: u64, who: u64) -> bool {
 pub fn Picker.owner(p: Picker, piece: u64) -> Option<(u64, u64)> {
     let k = p.partials.find_index({ x => x.piece == piece })?
     let who = p.partials[k].only?
-    .Some((who, p.piece_size(piece).saturating_sub(p.partials[k].received * bloodrent.wire.BLOCK_LEN)))
+    .Some((who, p.piece_size(piece).saturating_sub(p.partials[k].received * torrentile.wire.BLOCK_LEN)))
 }
 
 /// Throws away what has arrived of `piece`, so that anyone can start it.
@@ -303,12 +303,12 @@ priv fn Picker.start(mut p: Picker, piece: u64, only: Option<u64>) -> bool {
         held -= p.piece_size(p.partials[k].piece)
         let _ = p.partials.try_remove(k)
     }
-    let blocks = (size - 1) / bloodrent.wire.BLOCK_LEN + 1
+    let blocks = (size - 1) / torrentile.wire.BLOCK_LEN + 1
     p.partials.push(Partial { piece, data: [], blocks: Vec.filled<BlockState>(blocks, .Missing), received: 0, only })
     true
 }
 
-priv fn Picker.take_missing(mut p: Picker, k: u64, want: u64, mut out: Vec<bloodrent.wire.Block>) {
+priv fn Picker.take_missing(mut p: Picker, k: u64, want: u64, mut out: Vec<torrentile.wire.Block>) {
     let piece = p.partials[k].piece
     for b in 0..p.partials[k].blocks.len() {
         if out.len() >= want { return }
@@ -354,7 +354,7 @@ pub fn Picker.is_endgame(p: Picker) -> bool {
     true
 }
 
-priv fn Picker.repeat_requested(p: Picker, has: Bitfield, want: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>) {
+priv fn Picker.repeat_requested(p: Picker, has: Bitfield, want: u64, pending: Vec<torrentile.wire.Block>, mut out: Vec<torrentile.wire.Block>) {
     for k in 0..p.partials.len() {
         if p.partials[k].only is .Some(_) || !has.has(p.partials[k].piece) { continue }
         p.repeat_piece(k, want, pending, mut out)
@@ -362,7 +362,7 @@ priv fn Picker.repeat_requested(p: Picker, has: Bitfield, want: u64, pending: Ve
 }
 
 /// Asks once more for the blocks of a piece that others were asked for.
-priv fn Picker.repeat_piece(p: Picker, k: u64, want: u64, pending: Vec<bloodrent.wire.Block>, mut out: Vec<bloodrent.wire.Block>) {
+priv fn Picker.repeat_piece(p: Picker, k: u64, want: u64, pending: Vec<torrentile.wire.Block>, mut out: Vec<torrentile.wire.Block>) {
     for b in 0..p.partials[k].blocks.len() {
         if out.len() >= want { return }
         let block = p.block(p.partials[k].piece, b)
@@ -373,10 +373,10 @@ priv fn Picker.repeat_piece(p: Picker, k: u64, want: u64, pending: Vec<bloodrent
 }
 
 /// Gives back a block a peer will not send, so that others are asked for it.
-pub fn Picker.release(mut p: Picker, block: bloodrent.wire.Block) {
+pub fn Picker.release(mut p: Picker, block: torrentile.wire.Block) {
     for k in 0..p.partials.len() {
         if p.partials[k].piece != block.piece.to_u64() { continue }
-        let b = block.begin.to_u64() / bloodrent.wire.BLOCK_LEN
+        let b = block.begin.to_u64() / torrentile.wire.BLOCK_LEN
         if p.partials[k].blocks[b] == .Requested { p.partials[k].blocks[b] = .Missing }
         // If one peer had it to itself, that peer has stopped, and anyone may finish it.
         p.partials[k].only = .None
@@ -389,11 +389,11 @@ pub fn Picker.release(mut p: Picker, block: bloodrent.wire.Block) {
 }
 
 /// Stores the data of `block`, sent by the peer numbered `sender`.
-pub fn Picker.receive(mut p: Picker, block: bloodrent.wire.Block, data: [u8], sender: u64) -> Received {
+pub fn Picker.receive(mut p: Picker, block: torrentile.wire.Block, data: [u8], sender: u64) -> Received {
     let piece = block.piece.to_u64()
     let begin = block.begin.to_u64()
-    if piece >= p.have.len() || begin % bloodrent.wire.BLOCK_LEN != 0 || begin >= p.piece_size(piece) { return .Unwanted }
-    let index = begin / bloodrent.wire.BLOCK_LEN
+    if piece >= p.have.len() || begin % torrentile.wire.BLOCK_LEN != 0 || begin >= p.piece_size(piece) { return .Unwanted }
+    let index = begin / torrentile.wire.BLOCK_LEN
     if p.block(piece, index).len.to_u64() != data.len() { return .Unwanted }
     let size = p.piece_size(piece)
     for k in 0..p.partials.len() {
@@ -427,7 +427,7 @@ pub fn Picker.arriving(p: Picker) -> Vec<u64> {
 pub fn Picker.partial_bytes(p: Picker) -> u64 {
     let n: u64 = 0
     for k in 0..p.partials.len() {
-        n += std.num.min(p.partials[k].received * bloodrent.wire.BLOCK_LEN, p.piece_size(p.partials[k].piece))
+        n += std.num.min(p.partials[k].received * torrentile.wire.BLOCK_LEN, p.piece_size(p.partials[k].piece))
     }
     n
 }

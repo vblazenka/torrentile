@@ -1,8 +1,8 @@
-namespace bloodrent.ui
+namespace torrentile.ui
 
 const HASH: str = "a9993e364706816aba3e25717850c26c9cd0d89d"
 
-fn offered(n: u64, name: str) -> bloodrent.opened.Item { .Link(address(n, name)) }
+fn offered(n: u64, name: str) -> torrentile.opened.Item { .Link(address(n, name)) }
 
 fn address(n: u64, name: str) -> str {
     let hash = "$n"
@@ -10,7 +10,7 @@ fn address(n: u64, name: str) -> str {
     "magnet:?xt=urn:btih:$hash&dn=$name"
 }
 
-fn State.open(mut s: State, items: Vec<bloodrent.opened.Item>) {
+fn State.open(mut s: State, items: Vec<torrentile.opened.Item>) {
     provide { ui.desktop.Host.Memory } {
         let cmds = ui.Cmds.new<Msg>()
         on(mut s, .Opened(items.clone()), mut cmds)
@@ -19,7 +19,7 @@ fn State.open(mut s: State, items: Vec<bloodrent.opened.Item>) {
 
 /// Lets `n` ticks pass.
 fn State.wait(mut s: State, n: u64) {
-    for _ in 0..n { s.receive(bloodrent.view.Snapshot { notices: [], ..s.snap.clone() }) }
+    for _ in 0..n { s.receive(torrentile.view.Snapshot { notices: [], ..s.snap.clone() }) }
 }
 
 /// What the engine would be asked to add.
@@ -167,7 +167,7 @@ test "the question fits the smallest window, whatever the names" {
         let long = ""
         for _ in 0..60u64 { long.push("long+name+") }
         let s = State.new("/$long/end")
-        let items: Vec<bloodrent.opened.Item> = []
+        let items: Vec<torrentile.opened.Item> = []
         for i in 0..PER_QUESTION { items.push(offered(i, "$i$long")) }
         s.open(items)
         assert s.offers.len() == PER_QUESTION

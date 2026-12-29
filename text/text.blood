@@ -1,5 +1,5 @@
 /// Text for people.
-namespace bloodrent.text
+namespace torrentile.text
 
 /// Up to `limit` bytes of `text` without control characters or marks that reorder what follows: names
 /// and messages from peers and trackers are untrusted.

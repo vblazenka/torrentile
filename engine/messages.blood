@@ -1,20 +1,20 @@
 /// What to do with each message from a peer.
-namespace bloodrent.engine
+namespace torrentile.engine
 
 /// Acts on the whole messages in `rx` and removes them. Returns whether to keep the connection.
 fn Engine.consume(mut e: Engine, p: u64, mut rx: std.bytes.Bytes) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let at: u64 = 0
     if e.peers[p].phase == .Handshaking {
-        let hello = bloodrent.wire.parse_handshake(rx) catch {
-            bloodrent.wire.Error.NotBitTorrent | bloodrent.wire.Error.TooLong | bloodrent.wire.Error.Malformed => return false
+        let hello = torrentile.wire.parse_handshake(rx) catch {
+            torrentile.wire.Error.NotBitTorrent | torrentile.wire.Error.TooLong | torrentile.wire.Error.Malformed => return false
         }
         let .Some(h) = hello else { return true }
         if !e.greet(p, h) { return false }
-        at = bloodrent.wire.HANDSHAKE_LEN
+        at = torrentile.wire.HANDSHAKE_LEN
     }
     while !e.peers[p].dead {
-        let next = bloodrent.wire.parse(rx, at) catch {
-            bloodrent.wire.Error.NotBitTorrent | bloodrent.wire.Error.TooLong | bloodrent.wire.Error.Malformed => return false
+        let next = torrentile.wire.parse(rx, at) catch {
+            torrentile.wire.Error.NotBitTorrent | torrentile.wire.Error.TooLong | torrentile.wire.Error.Malformed => return false
         }
         let .Some((message, to)) = next else { break }
         if !e.on_message(p, rx, message) { return false }
@@ -27,7 +27,7 @@ fn Engine.consume(mut e: Engine, p: u64, mut rx: std.bytes.Bytes) -> bool needs 
 }
 
 /// Checks a handshake and introduces us. Returns false when we don't want this peer.
-fn Engine.greet(mut e: Engine, p: u64, h: bloodrent.wire.Handshake) -> bool {
+fn Engine.greet(mut e: Engine, p: u64, h: torrentile.wire.Handshake) -> bool {
     let .Some(t) = e.torrents.find_index({ t => t.source.hash == h.hash }) else { return false }
     let id = e.torrents[t].id
     if !e.torrents[t].is_running() { return false }
@@ -36,7 +36,7 @@ fn Engine.greet(mut e: Engine, p: u64, h: bloodrent.wire.Handshake) -> bool {
         for q in e.peers { if q.torrent == id && !q.dead { ours += 1 } }
         if ours >= MAX_PEERS_PER_TORRENT { return false }
         if e.peers[p].addr is .Some(from) && e.is_banned(t, from) { return false }
-        bloodrent.wire.push_handshake(mut e.peers[p].tx, h.hash, e.peer_id)
+        torrentile.wire.push_handshake(mut e.peers[p].tx, h.hash, e.peer_id)
     } else if e.peers[p].torrent != id {
         return false
     }
@@ -49,12 +49,12 @@ fn Engine.greet(mut e: Engine, p: u64, h: bloodrent.wire.Handshake) -> bool {
     e.peers[p].torrent = id
     e.peers[p].phase = .Ready
     e.peers[p].peer_id = h.peer_id
-    e.peers[p].client = bloodrent.peer.client_name(h.peer_id)
+    e.peers[p].client = torrentile.peer.client_name(h.peer_id)
     e.peers[p].extended = h.extended
-    e.peers[p].has = bloodrent.pieces.Bitfield.new(e.torrents[t].info.piece_count())
+    e.peers[p].has = torrentile.pieces.Bitfield.new(e.torrents[t].info.piece_count())
     e.peers[p].opened = e.now
-    if e.torrents[t].picker.have.count() > 0 { bloodrent.wire.push_bitfield(mut e.peers[p].tx, e.torrents[t].picker.have.bytes()) }
-    if h.extended { bloodrent.wire.push_extended(mut e.peers[p].tx, 0, e.extension_handshake(t)) }
+    if e.torrents[t].picker.have.count() > 0 { torrentile.wire.push_bitfield(mut e.peers[p].tx, e.torrents[t].picker.have.bytes()) }
+    if h.extended { torrentile.wire.push_extended(mut e.peers[p].tx, 0, e.extension_handshake(t)) }
     true
 }
 
@@ -67,27 +67,27 @@ fn Engine.is_banned(e: Engine, t: u64, from: std.sys.SocketAddr) -> bool {
 fn Engine.extension_handshake(e: Engine, t: u64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_str("d1:md11:ut_metadata")
-    bloodrent.bencode.push_int(mut out, bloodrent.wire.EXT_METADATA.to_i64())
+    torrentile.bencode.push_int(mut out, torrentile.wire.EXT_METADATA.to_i64())
     if !e.torrents[t].info.private_only {
         out.push_str("6:ut_pex")
-        bloodrent.bencode.push_int(mut out, bloodrent.wire.EXT_PEX.to_i64())
+        torrentile.bencode.push_int(mut out, torrentile.wire.EXT_PEX.to_i64())
     }
     out.push_byte('e')
     if e.torrents[t].known {
         out.push_str("13:metadata_size")
-        bloodrent.bencode.push_int(mut out, e.torrents[t].source.info_bytes.len().to_i64())
+        torrentile.bencode.push_int(mut out, e.torrents[t].source.info_bytes.len().to_i64())
     }
     if e.port != 0 {
         out.push_str("1:p")
-        bloodrent.bencode.push_int(mut out, e.port.to_i64())
+        torrentile.bencode.push_int(mut out, e.port.to_i64())
     }
     out.push_str("4:reqq")
-    bloodrent.bencode.push_int(mut out, MAX_ASKED.to_i64())
+    torrentile.bencode.push_int(mut out, MAX_ASKED.to_i64())
     out.push_byte('e')
     out
 }
 
-fn Engine.on_message(mut e: Engine, p: u64, rx: std.bytes.Bytes, message: bloodrent.wire.Message) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.on_message(mut e: Engine, p: u64, rx: std.bytes.Bytes, message: torrentile.wire.Message) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let .Some(t) = e.find(e.peers[p].torrent) else { return false }
     match message {
         .KeepAlive | .Other(_) => true
@@ -117,14 +117,14 @@ fn Engine.on_message(mut e: Engine, p: u64, rx: std.bytes.Bytes, message: bloodr
             e.peers[p].asked.retain({ x => x != b })
             true
         }
-        .Piece { piece, begin, from, to } => e.on_block(p, t, bloodrent.wire.Block { piece, begin, len: (to - from).to_u32() }, rx.view_range(from, to))
+        .Piece { piece, begin, from, to } => e.on_block(p, t, torrentile.wire.Block { piece, begin, len: (to - from).to_u32() }, rx.view_range(from, to))
         .Extended { id, from, to } => {
             // A bad extension message is ignored: the extensions are optional.
             if id == 0 {
                 e.on_extension_handshake(p, t, rx.view_range(from, to))
-            } else if id == bloodrent.wire.EXT_METADATA {
+            } else if id == torrentile.wire.EXT_METADATA {
                 e.on_metadata(p, t, rx.view_range(from, to))
-            } else if id == bloodrent.wire.EXT_PEX {
+            } else if id == torrentile.wire.EXT_PEX {
                 e.on_peer_exchange(p, t, rx.view_range(from, to))
             }
             true
@@ -146,11 +146,11 @@ fn Engine.on_have(mut e: Engine, p: u64, t: u64, piece: u32) -> bool {
 fn Engine.on_bitfield(mut e: Engine, p: u64, t: u64, bits: [u8]) -> bool {
     if !e.torrents[t].known {
         // More than the largest description has pieces.
-        if bits.len() > bloodrent.meta.MAX_INFO_LEN / 160 + 1 { return false }
+        if bits.len() > torrentile.meta.MAX_INFO_LEN / 160 + 1 { return false }
         e.peers[p].early_bits = bits.to_vec()
         return true
     }
-    let .Some(has) = bloodrent.pieces.Bitfield.from_bytes(bits, e.torrents[t].info.piece_count()) else { return false }
+    let .Some(has) = torrentile.pieces.Bitfield.from_bytes(bits, e.torrents[t].info.piece_count()) else { return false }
     e.torrents[t].picker.peer_left(e.peers[p].has)
     e.torrents[t].picker.peer_joined(has)
     e.peers[p].has = move has
@@ -161,16 +161,16 @@ fn Engine.on_bitfield(mut e: Engine, p: u64, t: u64, bits: [u8]) -> bool {
 /// They have everything and we have all we want, so there is nothing to exchange.
 fn Engine.is_pointless(e: Engine, p: u64, t: u64) -> bool { e.torrents[t].is_complete() && e.peers[p].has.is_full() }
 
-fn Engine.on_request(mut e: Engine, p: u64, t: u64, b: bloodrent.wire.Block) -> bool {
+fn Engine.on_request(mut e: Engine, p: u64, t: u64, b: torrentile.wire.Block) -> bool {
     if e.peers[p].we_choke || !e.torrents[t].can_transfer() { return true }
     let piece = b.piece.to_u64()
-    if b.len == 0 || b.len.to_u64() > 8 * bloodrent.wire.BLOCK_LEN || !e.torrents[t].picker.have.has(piece) { return false }
+    if b.len == 0 || b.len.to_u64() > 8 * torrentile.wire.BLOCK_LEN || !e.torrents[t].picker.have.has(piece) { return false }
     if b.begin.to_u64() + b.len.to_u64() > e.torrents[t].info.piece_size(piece) { return false }
     if e.peers[p].asked.len() < MAX_ASKED { e.peers[p].asked.push(b) }
     true
 }
 
-fn Engine.on_block(mut e: Engine, p: u64, t: u64, b: bloodrent.wire.Block, data: [u8]) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.on_block(mut e: Engine, p: u64, t: u64, b: torrentile.wire.Block, data: [u8]) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let withdrawn = e.peers[p].arrived(b)
     e.peers[p].progress = e.now
     e.peers[p].snubbed = false
@@ -191,7 +191,7 @@ fn Engine.on_block(mut e: Engine, p: u64, t: u64, b: bloodrent.wire.Block, data:
 
 /// In the endgame, or while a player waits, several peers were asked for the same block. The first answer
 /// is enough.
-fn Engine.cancel_elsewhere(mut e: Engine, p: u64, b: bloodrent.wire.Block) {
+fn Engine.cancel_elsewhere(mut e: Engine, p: u64, b: torrentile.wire.Block) {
     for q in 0..e.peers.len() {
         if q == p || e.peers[q].dead || e.peers[q].torrent != e.peers[p].torrent || !e.peers[q].pending.contains(b) { continue }
         e.peers[q].withdraw(b, e.now)
@@ -199,7 +199,7 @@ fn Engine.cancel_elsewhere(mut e: Engine, p: u64, b: bloodrent.wire.Block) {
 }
 
 /// Checks a finished piece, writes it and tells everyone.
-fn Engine.finish_piece(mut e: Engine, t: u64, move piece: bloodrent.pieces.Partial) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.finish_piece(mut e: Engine, t: u64, move piece: torrentile.pieces.Partial) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     if !e.torrents[t].info.verify(piece.piece, piece.data) { return e.blame(t, piece.senders) }
     if piece.senders.len() == 1 && e.peer_index(piece.senders[0]) is .Some(q) { e.peers[q].suspect = false }
     let id = e.torrents[t].id
@@ -210,12 +210,12 @@ fn Engine.finish_piece(mut e: Engine, t: u64, move piece: bloodrent.pieces.Parti
     if !e.torrents[t].error.is_empty() { return e.close_peers_of(id) }
     for q in 0..e.peers.len() {
         if e.peers[q].torrent != id || e.peers[q].dead || e.peers[q].phase != .Ready { continue }
-        bloodrent.wire.push_have(mut e.peers[q].tx, piece.piece)
+        torrentile.wire.push_have(mut e.peers[q].tx, piece.piece)
         e.update_interest(q, t)
         if complete && e.peers[q].has.is_full() { e.close(q) }
     }
     if complete {
-        let name = bloodrent.text.printable(e.torrents[t].source.name, 80)
+        let name = torrentile.text.printable(e.torrents[t].source.name, 80)
         let whole = e.torrents[t].picker.have.is_full()
         e.notices.push(if whole { "$name is complete" } else { "The files you chose of $name are complete" })
         for k in 0..e.torrents[t].trackers.len() {
@@ -248,7 +248,7 @@ fn Engine.update_interest(mut e: Engine, p: u64, t: u64) {
     let want = e.torrents[t].can_transfer() && e.torrents[t].picker.wants_from(e.peers[p].has)
     if want == e.peers[p].we_want { return }
     e.peers[p].we_want = want
-    bloodrent.wire.push_flag(mut e.peers[p].tx, if want { .Interested } else { .NotInterested })
+    torrentile.wire.push_flag(mut e.peers[p].tx, if want { .Interested } else { .NotInterested })
 }
 
 /// Keeps enough requests in flight to peer `p`.
@@ -261,7 +261,7 @@ fn Engine.request_blocks(mut e: Engine, p: u64) {
     let due = e.due(t)
     e.take_over(p, t, due)
     let avoid = e.better_from_others(p, due)
-    let blocks: Vec<bloodrent.wire.Block> = []
+    let blocks: Vec<torrentile.wire.Block> = []
     if e.peers[p].suspect {
         e.torrents[t].picker.pick_alone(e.peers[p].has, room, e.peers[p].serial, mut blocks, avoid)
     } else {
@@ -271,11 +271,11 @@ fn Engine.request_blocks(mut e: Engine, p: u64) {
 }
 
 fn Engine.on_extension_handshake(mut e: Engine, p: u64, t: u64, payload: [u8]) {
-    let v = bloodrent.bencode.decode(payload) ?? return
-    if v.get_text("v") is .Some(name) && !name.is_empty() { e.peers[p].client = bloodrent.text.printable(name, 40) }
+    let v = torrentile.bencode.decode(payload) ?? return
+    if v.get_text("v") is .Some(name) && !name.is_empty() { e.peers[p].client = torrentile.text.printable(name, 40) }
     if v.get("m") is .Some(ids) && ids.get_u64("ut_metadata") is .Some(id) && id < 256 { e.peers[p].metadata_id = id.to_u8() }
     let size = v.get_u64("metadata_size") ?? 0
-    e.peers[p].metadata_size = if size > bloodrent.meta.MAX_INFO_LEN { 0 } else { size }
+    e.peers[p].metadata_size = if size > torrentile.meta.MAX_INFO_LEN { 0 } else { size }
     // The port an incoming peer listens on, so that we can call back later.
     if e.peers[p].incoming && e.peers[p].addr is .Some(from) && v.get_u64("p") is .Some(port) && port > 0 && port < 65536 {
         e.offer(t, from.with_port(port.to_u16()), true)
@@ -319,29 +319,29 @@ fn Engine.tend_metadata(mut e: Engine, t: u64) {
 fn Engine.send_metadata_message(mut e: Engine, p: u64, kind: i64, part: u64, data: [u8]) {
     let out = std.bytes.Bytes.new()
     out.push_str("d8:msg_type")
-    bloodrent.bencode.push_int(mut out, kind)
+    torrentile.bencode.push_int(mut out, kind)
     out.push_str("5:piece")
-    bloodrent.bencode.push_int(mut out, part.to_i64())
+    torrentile.bencode.push_int(mut out, part.to_i64())
     if kind == 1 && e.find(e.peers[p].torrent) is .Some(t) {
         out.push_str("10:total_size")
-        bloodrent.bencode.push_int(mut out, e.torrents[t].source.info_bytes.len().to_i64())
+        torrentile.bencode.push_int(mut out, e.torrents[t].source.info_bytes.len().to_i64())
     }
     out.push_byte('e')
     out.push_bytes(data)
-    bloodrent.wire.push_extended(mut e.peers[p].tx, e.peers[p].metadata_id, out)
+    torrentile.wire.push_extended(mut e.peers[p].tx, e.peers[p].metadata_id, out)
 }
 
 fn Engine.on_metadata(mut e: Engine, p: u64, t: u64, payload: [u8]) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
-    let v = bloodrent.bencode.decode_prefix(payload) ?? return
+    let v = torrentile.bencode.decode_prefix(payload) ?? return
     let part = v.get_u64("piece") ?? return
     let kind = v.get_u64("msg_type") ?? return
     if kind == 0 {
         let len = e.torrents[t].source.info_bytes.len()
         // Compared without multiplying, since `part` can be any number.
         if e.peers[p].metadata_id == 0 || e.peers[p].tx.len() > SEND_BUFFER { return }
-        if len == 0 || part > (len - 1) / bloodrent.wire.BLOCK_LEN { return e.send_metadata_message(p, 2, std.num.min(part, len), []) }
-        let from = part * bloodrent.wire.BLOCK_LEN
-        let data = e.torrents[t].source.info_bytes.slice(from, std.num.min(from + bloodrent.wire.BLOCK_LEN, len))
+        if len == 0 || part > (len - 1) / torrentile.wire.BLOCK_LEN { return e.send_metadata_message(p, 2, std.num.min(part, len), []) }
+        let from = part * torrentile.wire.BLOCK_LEN
+        let data = e.torrents[t].source.info_bytes.slice(from, std.num.min(from + torrentile.wire.BLOCK_LEN, len))
         return e.send_metadata_message(p, 1, part, data)
     }
     if e.torrents[t].known || e.torrents[t].meta_from != e.peers[p].serial { return }
@@ -353,7 +353,7 @@ fn Engine.on_metadata(mut e: Engine, p: u64, t: u64, payload: [u8]) needs { std.
     if kind != 1 || !e.torrents[t].receive_metadata(part, payload[v.to..], e.now) { return }
     let raw = std.mem.take(mut e.torrents[t].meta_data)
     e.torrents[t].forget_metadata()
-    if bloodrent.meta.InfoHash.of(raw) != e.torrents[t].source.hash {
+    if torrentile.meta.InfoHash.of(raw) != e.torrents[t].source.hash {
         if e.peers[p].addr is .Some(addr) { e.torrents[t].ban(addr) }
         e.close(p)
         return
@@ -376,7 +376,7 @@ fn Engine.learn(mut e: Engine, t: u64, raw: [u8]) needs { std.sys.Fs, std.sys.Ne
         if e.peers[q].torrent != id || e.peers[q].dead || e.peers[q].phase != .Ready { continue }
         let bits = std.mem.take(mut e.peers[q].early_bits)
         let haves = std.mem.take(mut e.peers[q].early_haves)
-        let has = bloodrent.pieces.Bitfield.from_bytes(bits, n) ?? bloodrent.pieces.Bitfield.new(n)
+        let has = torrentile.pieces.Bitfield.from_bytes(bits, n) ?? torrentile.pieces.Bitfield.new(n)
         for h in haves { let _ = has.set(h.to_u64()) }
         e.torrents[t].picker.peer_joined(has)
         e.peers[q].has = move has
@@ -389,10 +389,10 @@ fn Engine.learn(mut e: Engine, t: u64, raw: [u8]) needs { std.sys.Fs, std.sys.Ne
 /// Peers tell us about other peers (BEP 11).
 fn Engine.on_peer_exchange(mut e: Engine, p: u64, t: u64, payload: [u8]) {
     if e.torrents[t].info.private_only { return }
-    let v = bloodrent.bencode.decode(payload) ?? return
+    let v = torrentile.bencode.decode(payload) ?? return
     let found: Vec<std.sys.SocketAddr> = []
-    if v.get_bytes("added") is .Some(b) { bloodrent.wire.read_compact(b, false, mut found) }
-    if v.get_bytes("added6") is .Some(b) { bloodrent.wire.read_compact(b, true, mut found) }
-    let near = e.peers[p].addr is .Some(from) && !bloodrent.address.is_public(from.with_port(1))
+    if v.get_bytes("added") is .Some(b) { torrentile.wire.read_compact(b, false, mut found) }
+    if v.get_bytes("added6") is .Some(b) { torrentile.wire.read_compact(b, true, mut found) }
+    let near = e.peers[p].addr is .Some(from) && !torrentile.address.is_public(from.with_port(1))
     for i in 0..std.num.min(found.len(), 100) { e.offer(t, found[i], near) }
 }

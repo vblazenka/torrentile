@@ -1,4 +1,4 @@
-namespace bloodrent.ui
+namespace torrentile.ui
 
 const FILM: str = "http://127.0.0.1:7/s/1/0/film.mp4"
 const RAW: str = "http://127.0.0.1:7/s/1/0/film.mkv"

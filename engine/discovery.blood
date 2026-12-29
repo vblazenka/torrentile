@@ -1,5 +1,5 @@
 /// Connects the DHT to a socket and to the torrents.
-namespace bloodrent.engine
+namespace torrentile.engine
 
 /// Well-known nodes that introduce newcomers.
 const BOOTSTRAP: [str; 3] = ["router.bittorrent.com", "dht.transmissionbt.com", "router.utorrent.com"]
@@ -87,7 +87,7 @@ fn Engine.leave_dht(mut e: Engine) needs { std.sys.Fs, std.sys.Net, std.sys.Poll
     // Without an answer this time, the nodes from last time are still the best guess.
     if !nodes.is_empty() {
         // They only make the next start quicker.
-        let _ = try bloodrent.resume.save_nodes(e.state_dir, nodes)
+        let _ = try torrentile.resume.save_nodes(e.state_dir, nodes)
     }
     e.unwatch(raw)
     std.sys.Net.close_quiet(std.os.from_raw(raw))

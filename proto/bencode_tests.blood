@@ -1,4 +1,4 @@
-namespace bloodrent.bencode
+namespace torrentile.bencode
 
 priv fn verdict(input: [u8]) -> str {
     try { let _ = decode(input)?; "ok" } catch { e => "$e" }

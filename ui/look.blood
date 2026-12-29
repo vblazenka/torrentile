@@ -1,7 +1,7 @@
 /// Colours, type and the controls the window is made of.
 ///
 /// Colour is kept for live data: green arrives, blue leaves, red has failed. Everything around it stays quiet.
-namespace bloodrent.ui
+namespace torrentile.ui
 
 /// The list's column.
 const WINDOW: u32 = 0x0e1211

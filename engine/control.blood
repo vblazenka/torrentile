@@ -1,10 +1,10 @@
 /// Commands from the window, announces, and saving.
-namespace bloodrent.engine
+namespace torrentile.engine
 
 /// Descriptions are at most `MAX_INFO_LEN` long. What else a torrent file holds is small.
-const MAX_TORRENT_FILE: u64 = 2 * bloodrent.meta.MAX_INFO_LEN
+const MAX_TORRENT_FILE: u64 = 2 * torrentile.meta.MAX_INFO_LEN
 
-pub fn Engine.handle(mut e: Engine, command: bloodrent.view.Command) needs { bloodrent.trash.Bin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn Engine.handle(mut e: Engine, command: torrentile.view.Command) needs { torrentile.trash.Bin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     match command {
         .Add { what, dir } => e.add(what, dir)
         .Pause(id) => if e.find(id) is .Some(t) { e.pause(t) }
@@ -22,7 +22,7 @@ fn Engine.add(mut e: Engine, what: str, dir: str) needs { std.sys.Clock, std.sys
     let link = what.trim().starts_with("magnet:")
     let source = try {
         // Anything can be called `.torrent` and be opened: a film, or a pipe that never says anything.
-        if link { bloodrent.meta.parse_magnet(what)? } else { bloodrent.meta.parse_torrent(std.sys.Fs.read_regular_bounded(what, MAX_TORRENT_FILE)?.into_vec())? }
+        if link { torrentile.meta.parse_magnet(what)? } else { torrentile.meta.parse_torrent(std.sys.Fs.read_regular_bounded(what, MAX_TORRENT_FILE)?.into_vec())? }
     } catch {
         std.sys.IoError { kind, .. } => {
             let name = std.path.file_name(what) ?? what.clone()
@@ -37,7 +37,7 @@ fn Engine.add(mut e: Engine, what: str, dir: str) needs { std.sys.Clock, std.sys
     if e.torrents.find_index({ t => t.source.hash == source.hash }) is .Some(t) {
         e.torrents[t].add_trackers(source.trackers)
         for addr in source.peers { e.offer(t, addr, false) }
-        e.notices.push("${bloodrent.text.printable(e.torrents[t].source.name, 80)} is already in the list")
+        e.notices.push("${torrentile.text.printable(e.torrents[t].source.name, 80)} is already in the list")
         return
     }
     let t = e.insert(move source, dir, std.sys.Clock.wall().ns.to_u64())
@@ -46,11 +46,11 @@ fn Engine.add(mut e: Engine, what: str, dir: str) needs { std.sys.Clock, std.sys
 }
 
 /// Puts a torrent in the list and returns its index.
-fn Engine.insert(mut e: Engine, move source: bloodrent.meta.Source, dir: str, added: u64) -> u64 {
+fn Engine.insert(mut e: Engine, move source: torrentile.meta.Source, dir: str, added: u64) -> u64 {
     e.last_id += 1
     let raw = source.info_bytes.clone()
     let peers = source.peers.clone()
-    let side = bloodrent.resume.side_file(e.state_dir, source.hash)
+    let side = torrentile.resume.side_file(e.state_dir, source.hash)
     let t = Torrent.new(e.last_id, move source, dir, side, added, e.random.next())
     if !raw.is_empty() {
         t.describe(raw, e.random.next()) catch { err => { t.error = "This torrent can't be used: ${err.message()}" } }
@@ -62,7 +62,7 @@ fn Engine.insert(mut e: Engine, move source: bloodrent.meta.Source, dir: str, ad
 }
 
 /// Brings back a torrent from an earlier run.
-pub fn Engine.restore(mut e: Engine, move r: bloodrent.resume.Record) needs { std.sys.Fs } {
+pub fn Engine.restore(mut e: Engine, move r: torrentile.resume.Record) needs { std.sys.Fs } {
     if e.torrents.find_index({ t => t.source.hash == r.source.hash }) is .Some(_) { return }
     let t = e.insert(r.source.clone(), r.dir, r.added)
     e.torrents[t].paused = r.paused
@@ -79,7 +79,7 @@ fn Engine.save(mut e: Engine, t: u64) needs { std.sys.Fs } {
     for i in 0..e.torrents[t].info.files.len() {
         if sure && e.torrents[t].store.is_lost(e.torrents[t].info, i, e.torrents[t].picker.have) { sure = false }
     }
-    let r = bloodrent.resume.Record {
+    let r = torrentile.resume.Record {
         source: e.torrents[t].source.clone()
         dir: e.torrents[t].dir.clone()
         paused: e.torrents[t].paused
@@ -92,7 +92,7 @@ fn Engine.save(mut e: Engine, t: u64) needs { std.sys.Fs } {
     }
     e.torrents[t].dirty = false
     e.torrents[t].next_save = e.now + 30 * SECOND
-    bloodrent.resume.save(e.state_dir, r) catch { err => return e.notices.push("Could not save the list of torrents: ${err.kind.message()}") }
+    torrentile.resume.save(e.state_dir, r) catch { err => return e.notices.push("Could not save the list of torrents: ${err.kind.message()}") }
     if !e.torrents[t].store.uses_side() {
         // What is left behind is only wasted space, and goes the next time.
         let _ = try e.torrents[t].store.delete_side()
@@ -150,11 +150,11 @@ fn Engine.want_again(mut e: Engine, t: u64) needs { std.sys.Net, std.sys.Poll } 
     }
 }
 
-fn Engine.remove(mut e: Engine, t: u64, trash: bool) needs { bloodrent.trash.Bin, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.remove(mut e: Engine, t: u64, trash: bool) needs { torrentile.trash.Bin, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     e.leave(t)
     e.close_players_of(e.torrents[t].id)
-    bloodrent.resume.forget(e.state_dir, e.torrents[t].source.hash) catch {
-        err => e.notices.push("${bloodrent.text.printable(e.torrents[t].source.name, 60)} will be back at the next start: ${err.kind.message()}")
+    torrentile.resume.forget(e.state_dir, e.torrents[t].source.hash) catch {
+        err => e.notices.push("${torrentile.text.printable(e.torrents[t].source.name, 60)} will be back at the next start: ${err.kind.message()}")
     }
     if trash && e.torrents[t].known {
         e.torrents[t].trash_files() catch { err => e.notices.push("Not all files could be moved to the Trash: ${err.kind.message()}") }
@@ -172,8 +172,8 @@ fn Engine.leave(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sys.
     e.torrents[t].recall_candidates()
     e.torrents[t].store.close()
     // The speeds are averages, and would take seconds to run down.
-    e.torrents[t].down = bloodrent.peer.Rate.new()
-    e.torrents[t].up = bloodrent.peer.Rate.new()
+    e.torrents[t].down = torrentile.peer.Rate.new()
+    e.torrents[t].up = torrentile.peer.Rate.new()
     for k in 0..e.torrents[t].trackers.len() {
         if e.torrents[t].trackers[k].started {
             // The download may have finished since the last announce. Trackers count those.
@@ -208,10 +208,10 @@ pub fn Engine.shut_down(mut e: Engine) needs { std.sys.Fs, std.sys.Net, std.sys.
     let _ = try std.sys.Poll.close(mut e.poller)
 }
 
-fn Engine.push_job(mut e: Engine, t: u64, k: u64, event: bloodrent.tracker.Event, then_stop: bool) {
+fn Engine.push_job(mut e: Engine, t: u64, k: u64, event: torrentile.tracker.Event, then_stop: bool) {
     e.jobs.push(.Announce {
         torrent: e.torrents[t].id
-        announce: bloodrent.tracker.Announce {
+        announce: torrentile.tracker.Announce {
             url: e.torrents[t].trackers[k].url.clone()
             hash: e.torrents[t].source.hash
             peer_id: e.peer_id
@@ -229,7 +229,7 @@ fn Engine.push_job(mut e: Engine, t: u64, k: u64, event: bloodrent.tracker.Event
 fn Engine.announce_due(mut e: Engine, t: u64) {
     for k in 0..e.torrents[t].trackers.len() {
         if e.torrents[t].trackers[k].busy || e.now < e.torrents[t].trackers[k].next { continue }
-        let event: bloodrent.tracker.Event = if !e.torrents[t].trackers[k].started { .Started } else if e.torrents[t].trackers[k].finished { .Completed } else { .Regular }
+        let event: torrentile.tracker.Event = if !e.torrents[t].trackers[k].started { .Started } else if e.torrents[t].trackers[k].finished { .Completed } else { .Regular }
         e.torrents[t].trackers[k].busy = true
         e.torrents[t].trackers[k].status = "Announcing…"
         e.push_job(t, k, event, false)
@@ -237,7 +237,7 @@ fn Engine.announce_due(mut e: Engine, t: u64) {
 }
 
 /// Takes the reply to a job from `jobs`. `error` is empty when there was a reply.
-pub fn Engine.announced(mut e: Engine, torrent: u64, url: str, reply: Option<bloodrent.tracker.Reply>, error: str) {
+pub fn Engine.announced(mut e: Engine, torrent: u64, url: str, reply: Option<torrentile.tracker.Reply>, error: str) {
     let .Some(t) = e.find(torrent) else { return }
     let .Some(k) = e.torrents[t].trackers.find_index({ x => x.url == url }) else { return }
     // Stopped meanwhile: the answer to an old question.

@@ -1,4 +1,4 @@
-namespace bloodrent.media
+namespace torrentile.media
 
 test "video and audio files are known by name" {
     assert type_of("a/b.MP4") == .Some("video/mp4") && type_of("x.tar.flac") == .Some("audio/flac")

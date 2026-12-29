@@ -1,5 +1,5 @@
 /// `.torrent` files and magnet links (BEP 3, 9 and 12).
-namespace bloodrent.meta
+namespace torrentile.meta
 
 /// The largest `info` dictionary accepted from a peer. A torrent of a million pieces needs 20 MB of
 /// hashes; anything near that is unusual, and the size comes from an untrusted peer.
@@ -22,7 +22,7 @@ pub enum Error {
 pub fn Error.message(e: Error) -> str {
     match e {
         .Invalid { what } => what.clone()
-        .UnsafePath { path } => "it contains an unsafe file name (${bloodrent.text.printable(path, 60)})"
+        .UnsafePath { path } => "it contains an unsafe file name (${torrentile.text.printable(path, 60)})"
         .V2Only => "it is a BitTorrent v2 torrent, which is not supported"
         .HashMismatch => "its contents do not match its hash"
     }
@@ -113,7 +113,7 @@ priv fn invalid(what: str) -> Error { Error.Invalid { what: what.clone() } }
 
 /// Reads a `.torrent` file. The `info` dictionary is checked too, so `parse_info` can't fail later.
 pub fn parse_torrent(file: [u8]) -> Source fails { Error } {
-    let root = bloodrent.bencode.decode(file) catch { _ => fail invalid("this is not a torrent file") }
+    let root = torrentile.bencode.decode(file) catch { _ => fail invalid("this is not a torrent file") }
     let .Some(info) = root.get("info") else { fail invalid("the torrent has no info section") }
     let raw = file[info.from..info.to].to_vec()
     let parsed = parse_info(raw)?
@@ -139,7 +139,7 @@ priv fn add_tracker(mut trackers: Vec<str>, url: str) {
 
 /// Reads an `info` dictionary, refusing anything that isn't consistent or safe to write to disk.
 pub fn parse_info(raw: [u8]) -> Info fails { Error } {
-    let v = bloodrent.bencode.decode(raw) catch { _ => fail invalid("the info section is damaged") }
+    let v = torrentile.bencode.decode(raw) catch { _ => fail invalid("the info section is damaged") }
     let piece_len = v.get_u64("piece length") ?? 0
     if piece_len == 0 || piece_len > MAX_PIECE_LEN { fail invalid("the piece length is out of range") }
     let hashes = v.get_bytes("pieces") ?? []
@@ -173,7 +173,7 @@ pub fn parse_info(raw: [u8]) -> Info fails { Error } {
 }
 
 /// `root/a/b` for the path list `["a", "b"]`.
-priv fn file_path(root: str, parts: bloodrent.bencode.Value) -> str fails { Error } {
+priv fn file_path(root: str, parts: torrentile.bencode.Value) -> str fails { Error } {
     let .Some(list) = parts.items() else { fail invalid("a file path is damaged") }
     if list.is_empty() { fail invalid("a file has an empty path") }
     let path = root.clone()

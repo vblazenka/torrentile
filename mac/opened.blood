@@ -1,5 +1,5 @@
 /// What Finder and browsers ask us to open. The other half is `opened.m`.
-namespace bloodrent.opened
+namespace torrentile.opened
 
 /// `MAX_LENGTH` in `opened.m`.
 const MAX_BYTES: u64 = 16384
@@ -15,13 +15,13 @@ pub enum Item {
 
 pub extern service Sys {
     @target(os = "macos")
-    fn listen() = "bloodrent_opened_listen"
+    fn listen() = "torrentile_opened_listen"
 
     @target(os = "macos")
-    fn next(mut out: [u8], mut len: u64) -> u32 = "bloodrent_opened_next"
+    fn next(mut out: [u8], mut len: u64) -> u32 = "torrentile_opened_next"
 
     @target(os = "macos")
-    fn explain(title: [u8], text: [u8]) = "bloodrent_opened_explain"
+    fn explain(title: [u8], text: [u8]) = "torrentile_opened_explain"
 }
 
 /// Starts to collect items. Call it before the window opens.

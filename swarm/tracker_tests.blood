@@ -1,8 +1,8 @@
-namespace bloodrent.tracker
+namespace torrentile.tracker
 
 priv fn sample(url: str) -> Announce {
     Announce {
-        url: url.clone(), hash: bloodrent.meta.InfoHash.of(b"abc"), peer_id: b"-BL0100-abcdefghijkl"
+        url: url.clone(), hash: torrentile.meta.InfoHash.of(b"abc"), peer_id: b"-BL0100-abcdefghijkl"
         port: 6881, uploaded: 1, downloaded: 2, left: 3, event: .Started
     }
 }

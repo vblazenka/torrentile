@@ -1,5 +1,5 @@
 /// The frame of every question, and the one asked before a torrent is removed.
-namespace bloodrent.ui
+namespace torrentile.ui
 
 /// A question in the middle of the window, which has the mouse and the keyboard to itself.
 fn dialog(mut v: ui.View<Msg>, key: str, title: str, content: |mut ui.View<Msg>| -> ()) {
@@ -34,7 +34,7 @@ fn dialog(mut v: ui.View<Msg>, key: str, title: str, content: |mut ui.View<Msg>|
 /// Says what happens to the files before it asks.
 fn removal_dialog(mut v: ui.View<Msg>, s: State, r: Removal) {
     let .Some(t) = s.find(r.id) else { return }
-    dialog(mut v, "removal", "Remove ${bloodrent.text.shorten(r.name, 32)}?") { mut v =>
+    dialog(mut v, "removal", "Remove ${torrentile.text.shorten(r.name, 32)}?") { mut v =>
         v.key(.Enter, ui.Mods {}, .Remove)
         paragraph(mut v, "text", removal_text(t, r.trash), .Body, MUTED)
         blank(mut v, "over-files", 1.0, 20.0)

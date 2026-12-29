@@ -1,4 +1,4 @@
-namespace bloodrent.wire
+namespace torrentile.wire
 
 priv fn one(rx: [u8]) -> str {
     try {
@@ -10,7 +10,7 @@ priv fn one(rx: [u8]) -> str {
 }
 
 test "a handshake survives the round trip and can arrive in pieces" {
-    let hash = bloodrent.meta.InfoHash.of(b"x")
+    let hash = torrentile.meta.InfoHash.of(b"x")
     let id: [u8; 20] = b"-BL0100-abcdefghijkl"
     let out = std.bytes.Bytes.new()
     push_handshake(mut out, hash, id)

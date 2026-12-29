@@ -1,9 +1,9 @@
 /// What `ui` can't do to the window. The other half is `window.m`.
-namespace bloodrent.window
+namespace torrentile.window
 
 pub extern service Sys {
     @target(os = "macos")
-    fn place_buttons() = "bloodrent_window_place_buttons"
+    fn place_buttons() = "torrentile_window_place_buttons"
 }
 
 /// Moves the close, minimise and zoom buttons in line with the link field, and keeps them there. Only for the

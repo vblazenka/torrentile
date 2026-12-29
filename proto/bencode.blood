@@ -1,5 +1,5 @@
 /// Bencode (BEP 3): the encoding of `.torrent` files, tracker replies and extension messages.
-namespace bloodrent.bencode
+namespace torrentile.bencode
 
 /// How deeply lists and dictionaries may nest. Real torrents use 4 or 5 levels; the limit keeps
 /// hostile input from overflowing the stack.
