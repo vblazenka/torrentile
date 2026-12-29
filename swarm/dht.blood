@@ -3,7 +3,7 @@
 /// Only asks and never answers, and says so in every query (BEP 43), so that other nodes don't rely
 /// on it. It has no socket and no clock: the caller sends what is in `outbox`, passes in what
 /// arrives, and calls `tick` a few times a second. `now` is monotonic nanoseconds throughout.
-namespace bloodrent.dht
+namespace torrentile.dht
 
 /// A datagram to send.
 pub struct Datagram {
@@ -14,7 +14,7 @@ pub struct Datagram {
 /// A peer that says it has the torrent `hash`.
 @derive(Copy, Eq)
 pub struct Found {
-    pub hash: bloodrent.meta.InfoHash
+    pub hash: torrentile.meta.InfoHash
     pub addr: std.sys.SocketAddr
 }
 
@@ -130,7 +130,7 @@ pub fn Dht.new(seed: u64) -> Dht {
     let material = std.bytes.Bytes.new()
     material.push_str("dht node id")
     material.push_u64_be(seed)
-    let id = bloodrent.meta.InfoHash.of(material).bytes
+    let id = torrentile.meta.InfoHash.of(material).bytes
     Dht {
         outbox: [], found: [], id, random: std.rand.seeded(seed), serials: 0
         buckets: Vec.from_fn(160, { _ => Vec.new<Node>() })
@@ -158,7 +158,7 @@ pub fn Dht.add_contact(mut d: Dht, addr: std.sys.SocketAddr) {
 /// Looks for peers of `hash` now, and again from time to time until `forget`. Each walk reports a
 /// peer once in `found`. With `announce_port`, also tells the DHT that we have the torrent and accept
 /// connections there.
-pub fn Dht.search(mut d: Dht, hash: bloodrent.meta.InfoHash, announce_port: Option<u16>, now: u64) {
+pub fn Dht.search(mut d: Dht, hash: torrentile.meta.InfoHash, announce_port: Option<u16>, now: u64) {
     let fresh = idle_lookup(hash.bytes, true, announce_port, now)
     if d.search_for(hash) is .Some(i) {
         d.lookups[i] = fresh
@@ -169,11 +169,11 @@ pub fn Dht.search(mut d: Dht, hash: bloodrent.meta.InfoHash, announce_port: Opti
 }
 
 /// Stops looking for peers of `hash`.
-pub fn Dht.forget(mut d: Dht, hash: bloodrent.meta.InfoHash) {
+pub fn Dht.forget(mut d: Dht, hash: torrentile.meta.InfoHash) {
     if d.search_for(hash) is .Some(i) { let _ = d.lookups.try_remove(i) }
 }
 
-priv fn Dht.search_for(d: Dht, hash: bloodrent.meta.InfoHash) -> Option<u64> {
+priv fn Dht.search_for(d: Dht, hash: torrentile.meta.InfoHash) -> Option<u64> {
     for i in 1..d.lookups.len() {
         if d.lookups[i].target == hash.bytes { return .Some(i) }
     }
@@ -203,13 +203,13 @@ pub fn Dht.contacts(d: Dht) -> Vec<std.sys.SocketAddr> {
 /// the node we asked, is ignored.
 pub fn Dht.receive(mut d: Dht, from: std.sys.SocketAddr, datagram: [u8], now: u64) {
     if datagram.len() > MAX_DATAGRAM || datagram.is_empty() || datagram[0] != 'd' { return }
-    let .Some(msg) = (try bloodrent.bencode.decode(datagram)).ok() else { return }
+    let .Some(msg) = (try torrentile.bencode.decode(datagram)).ok() else { return }
     let tx = msg.get_bytes("t") ?? []
     if tx.len() != 4 { return }
     let number = std.bytes.load_u32_be(tx, 0)
     let q = d.query_for(number, from) ?? return
     let purpose = d.queries[q].purpose
-    if msg.get("r") is .Some(r) && bloodrent.meta.InfoHash.from_slice(r.get_bytes("id") ?? []) is .Some(id) {
+    if msg.get("r") is .Some(r) && torrentile.meta.InfoHash.from_slice(r.get_bytes("id") ?? []) is .Some(id) {
         let _ = d.queries.try_remove(q)
         d.answered(from, id.bytes, now)
         match purpose {
@@ -404,15 +404,15 @@ priv fn Lookup.offer(mut l: Lookup, id: [u8; 20], addr: std.sys.SocketAddr) {
 }
 
 /// Offers the nodes in a reply to walk `i`.
-priv fn Dht.offer_nodes(mut d: Dht, i: u64, reply: bloodrent.bencode.Value) {
+priv fn Dht.offer_nodes(mut d: Dht, i: u64, reply: torrentile.bencode.Value) {
     if !d.lookups[i].running { return }
     let compact = reply.get_bytes("nodes") ?? []
     for k in 0..std.num.min(compact.len() / 26, MAX_REPLY_NODES) {
         let at = k * 26
-        let id = bloodrent.meta.InfoHash.from_slice(compact.view_of()[at..at + 20]) ?? continue
+        let id = torrentile.meta.InfoHash.from_slice(compact.view_of()[at..at + 20]) ?? continue
         let addrs: Vec<std.sys.SocketAddr> = []
-        bloodrent.wire.read_compact(compact.view_of()[at + 20..at + 26], false, mut addrs)
-        if addrs.len() == 1 && bloodrent.address.is_public(addrs[0]) && id.bytes != d.id {
+        torrentile.wire.read_compact(compact.view_of()[at + 20..at + 26], false, mut addrs)
+        if addrs.len() == 1 && torrentile.address.is_public(addrs[0]) && id.bytes != d.id {
             let addr = addrs[0]
             d.lookups[i].offer(id.bytes, addr)
         }
@@ -434,7 +434,7 @@ priv fn Dht.step_failed(mut d: Dht, serial: u64, addr: std.sys.SocketAddr) {
     if d.place(serial, addr) is .Some((i, k)) { d.lookups[i].candidates[k].progress = .Failed }
 }
 
-priv fn Dht.step_answered(mut d: Dht, serial: u64, addr: std.sys.SocketAddr, id: [u8; 20], reply: bloodrent.bencode.Value) {
+priv fn Dht.step_answered(mut d: Dht, serial: u64, addr: std.sys.SocketAddr, id: [u8; 20], reply: torrentile.bencode.Value) {
     let (i, k) = d.place(serial, addr) ?? return
     if d.lookups[i].candidates[k].id != id {
         // Whoever named this node lied about its id, perhaps to draw us towards it.
@@ -453,12 +453,12 @@ priv fn Dht.step_answered(mut d: Dht, serial: u64, addr: std.sys.SocketAddr, id:
 priv fn Dht.report(mut d: Dht, i: u64, compact: [u8]) {
     if compact.len() != 6 { return }
     let addrs: Vec<std.sys.SocketAddr> = []
-    bloodrent.wire.read_compact(compact, false, mut addrs)
-    if addrs.is_empty() || !bloodrent.address.is_public(addrs[0]) { return }
+    torrentile.wire.read_compact(compact, false, mut addrs)
+    if addrs.is_empty() || !torrentile.address.is_public(addrs[0]) { return }
     let addr = addrs[0]
     if d.lookups[i].peers.len() >= MAX_SEARCH_PEERS || d.found.len() >= MAX_FOUND || d.lookups[i].peers.contains(addr) { return }
     d.lookups[i].peers.push(addr)
-    d.found.push(Found { hash: bloodrent.meta.InfoHash { bytes: d.lookups[i].target }, addr })
+    d.found.push(Found { hash: torrentile.meta.InfoHash { bytes: d.lookups[i].target }, addr })
 }
 
 /// Asks the closest nodes that haven't been asked. The walk ends when the `K` closest that work have
@@ -531,28 +531,28 @@ priv fn Dht.announce(mut d: Dht, i: u64, port: u16, now: u64) {
 
 priv fn find_node(tx: u32, id: [u8; 20], target: [u8; 20]) -> std.bytes.Bytes {
     let out = query_head(id)
-    bloodrent.bencode.push_str(mut out, "target")
-    bloodrent.bencode.push_bytes(mut out, target)
+    torrentile.bencode.push_str(mut out, "target")
+    torrentile.bencode.push_bytes(mut out, target)
     query_tail(mut out, "find_node", tx)
     out
 }
 
 priv fn get_peers(tx: u32, id: [u8; 20], hash: [u8; 20]) -> std.bytes.Bytes {
     let out = query_head(id)
-    bloodrent.bencode.push_str(mut out, "info_hash")
-    bloodrent.bencode.push_bytes(mut out, hash)
+    torrentile.bencode.push_str(mut out, "info_hash")
+    torrentile.bencode.push_bytes(mut out, hash)
     query_tail(mut out, "get_peers", tx)
     out
 }
 
 priv fn announce_peer(tx: u32, id: [u8; 20], hash: [u8; 20], port: u16, token: [u8]) -> std.bytes.Bytes {
     let out = query_head(id)
-    bloodrent.bencode.push_str(mut out, "info_hash")
-    bloodrent.bencode.push_bytes(mut out, hash)
-    bloodrent.bencode.push_str(mut out, "port")
-    bloodrent.bencode.push_int(mut out, port.to_i64())
-    bloodrent.bencode.push_str(mut out, "token")
-    bloodrent.bencode.push_bytes(mut out, token)
+    torrentile.bencode.push_str(mut out, "info_hash")
+    torrentile.bencode.push_bytes(mut out, hash)
+    torrentile.bencode.push_str(mut out, "port")
+    torrentile.bencode.push_int(mut out, port.to_i64())
+    torrentile.bencode.push_str(mut out, "token")
+    torrentile.bencode.push_bytes(mut out, token)
     query_tail(mut out, "announce_peer", tx)
     out
 }
@@ -560,13 +560,13 @@ priv fn announce_peer(tx: u32, id: [u8; 20], hash: [u8; 20], port: u16, token: [
 priv fn query_head(id: [u8; 20]) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_str("d1:ad2:id")
-    bloodrent.bencode.push_bytes(mut out, id)
+    torrentile.bencode.push_bytes(mut out, id)
     out
 }
 
 priv fn query_tail(mut out: std.bytes.Bytes, name: str, tx: u32) {
     out.push_str("e1:q")
-    bloodrent.bencode.push_str(mut out, name)
+    torrentile.bencode.push_str(mut out, name)
     // `ro`: don't add us to routing tables (BEP 43).
     out.push_str("2:roi1e1:t4:")
     out.push_u32_be(tx)

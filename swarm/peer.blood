@@ -1,5 +1,5 @@
 /// One connection to a peer.
-namespace bloodrent.peer
+namespace torrentile.peer
 
 const SECOND: u64 = 1_000_000_000
 /// After this long, `Peer.down` tells the speed. Before, it is an average since the first request.
@@ -65,7 +65,7 @@ pub struct Peer {
     /// The ids the peer gave its extensions; 0 when it has none.
     pub metadata_id: u8 = 0
     pub metadata_size: u64 = 0
-    pub has: bloodrent.pieces.Bitfield
+    pub has: torrentile.pieces.Bitfield
     /// What the peer said it has before we knew how many pieces there are.
     pub early_bits: Vec<u8> = []
     pub early_haves: Vec<u32> = []
@@ -74,9 +74,9 @@ pub struct Peer {
     pub wants_ours: bool = false
     pub we_want: bool = false
     /// Blocks we asked for.
-    pub pending: Vec<bloodrent.wire.Block> = []
+    pub pending: Vec<torrentile.wire.Block> = []
     /// Blocks we took back. Until the peer answers something newer, it may be sending them all the same.
-    pub withdrawn: Vec<bloodrent.wire.Block> = []
+    pub withdrawn: Vec<torrentile.wire.Block> = []
     /// When the last of those was, and how many of `pending` are older.
     withdrew: u64 = 0
     older: u64 = 0
@@ -94,13 +94,13 @@ pub struct Peer {
     /// How often it failed to give us a magnet link's description.
     pub meta_fails: u64 = 0
     /// Blocks the peer asked for.
-    pub asked: Vec<bloodrent.wire.Block> = []
+    pub asked: Vec<torrentile.wire.Block> = []
     pub down: Rate = Rate {}
     pub up: Rate = Rate {}
 }
 
 /// Asks for `b`.
-pub fn Peer.ask(mut p: Peer, b: bloodrent.wire.Block, now: u64) {
+pub fn Peer.ask(mut p: Peer, b: torrentile.wire.Block, now: u64) {
     if p.pending.is_empty() {
         // After a rest the measure starts anew, but not for one that has sent nothing since.
         let rested = now > p.progress + NEW && p.down.total > p.timed_total
@@ -111,21 +111,21 @@ pub fn Peer.ask(mut p: Peer, b: bloodrent.wire.Block, now: u64) {
         p.progress = now
         p.started = now
     }
-    bloodrent.wire.push_request(mut p.tx, b)
+    torrentile.wire.push_request(mut p.tx, b)
     p.pending.push(b)
 }
 
 /// Takes back the request for `b`.
-pub fn Peer.withdraw(mut p: Peer, b: bloodrent.wire.Block, now: u64) {
+pub fn Peer.withdraw(mut p: Peer, b: torrentile.wire.Block, now: u64) {
     p.pending.retain({ x => x != b })
-    bloodrent.wire.push_cancel(mut p.tx, b)
+    torrentile.wire.push_cancel(mut p.tx, b)
     p.withdrawn.push(b)
     p.withdrew = now
     p.older = p.pending.len()
 }
 
 /// Notes that `b` came. Returns whether we had taken it back.
-pub fn Peer.arrived(mut p: Peer, b: bloodrent.wire.Block) -> bool {
+pub fn Peer.arrived(mut p: Peer, b: torrentile.wire.Block) -> bool {
     if p.pending.find_index({ x => x == b }) is .Some(i) {
         let _ = p.pending.try_remove(i)
         if i < p.older { p.older -= 1 } else { p.withdrawn.clear() }
@@ -160,25 +160,25 @@ priv fn Peer.speed(p: Peer, now: u64) -> u64 {
 pub fn Peer.expected(p: Peer, now: u64) -> u64 {
     if p.timed_from == 0 { return UNKNOWN }
     let spent = std.num.clamp(now.saturating_sub(p.timed_from), SECOND / 20, 4 * SECOND)
-    let likely = p.speed(now) + bloodrent.wire.BLOCK_LEN * SECOND / spent
+    let likely = p.speed(now) + torrentile.wire.BLOCK_LEN * SECOND / spent
     let silent = now.saturating_sub(p.progress)
     if p.pending.is_empty() || silent < SECOND { return likely }
-    std.num.max(std.num.min(likely, 2 * bloodrent.wire.BLOCK_LEN * SECOND / silent), 1)
+    std.num.max(std.num.min(likely, 2 * torrentile.wire.BLOCK_LEN * SECOND / silent), 1)
 }
 
 /// How long it probably takes until the peer has sent `n` blocks.
 pub fn Peer.time_for(p: Peer, n: u64, now: u64) -> u64 {
     // If it had dropped those we took back, it would have answered something newer by now.
     let before = if now > p.withdrew + SECOND / 2 { p.withdrawn.len() } else { 0 }
-    (before + n) * bloodrent.wire.BLOCK_LEN * SECOND / p.expected(now)
+    (before + n) * torrentile.wire.BLOCK_LEN * SECOND / p.expected(now)
 }
 
 /// How many requests to keep in flight: about two seconds' worth, so that the connection never idles. When
 /// `hurried`, half of that, so that what becomes urgent needn't queue for long.
 pub fn Peer.pipeline(p: Peer, now: u64, hurried: bool) -> u64 {
     if p.snubbed { return 1 }
-    if hurried { return std.num.clamp(p.speed(now) / bloodrent.wire.BLOCK_LEN + 2, 3, 400) }
-    std.num.clamp(p.down.per_second() * 2 / bloodrent.wire.BLOCK_LEN + 8, 16, 400)
+    if hurried { return std.num.clamp(p.speed(now) / torrentile.wire.BLOCK_LEN + 2, 3, 400) }
+    std.num.clamp(p.down.per_second() * 2 / torrentile.wire.BLOCK_LEN + 8, 16, 400)
 }
 
 /// How many blocks to ask for now.
@@ -215,7 +215,7 @@ pub fn client_name(id: [u8; 20]) -> str {
         "WW" => "WebTorrent"
         "FD" => "Free Download Manager"
         "A2" => "aria2"
-        _ => return bloodrent.text.printable(code, 8)
+        _ => return torrentile.text.printable(code, 8)
     }
     let version = ""
     for i in 3..6u64 {

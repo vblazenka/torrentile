@@ -10,14 +10,14 @@ export PYTHONDONTWRITEBYTECODE=1
 rig=tests/swarm; w=build/window
 rm -rf $w; mkdir -p $w/chosen
 bin=${1:-}
-if [ -z "$bin" ]; then bin=$w/bloodrent; blood build -o $bin | tail -1 || exit 1; fi
+if [ -z "$bin" ]; then bin=$w/torrentile; blood build -o $bin | tail -1 || exit 1; fi
 python3 $rig/make_torrent.py --out $w --announce udp://127.0.0.1:17101 > $w/make.log || exit 1
 swiftc -O tests/window/window-id.swift -o $w/window-id || exit 1
 clang -Wall -Wextra -Werror -fobjc-arc -framework AppKit tests/window/buttons.m mac/window.m -o $w/buttons || exit 1
 failed=0; $w/buttons || failed=1
 
 # The film goes to a disk of its own: what is removed from there lands in that disk's Trash, not in the user's.
-hdiutil create -quiet -size 100m -type SPARSE -fs APFS -volname bloodrent-test $w/disk || exit 1
+hdiutil create -quiet -size 100m -type SPARSE -fs APFS -volname torrentile-test $w/disk || exit 1
 disk=$(hdiutil attach -nobrowse -mountpoint $w/dl $w/disk.sparseimage 2>/dev/null | awk 'NR == 1 { print $1 }')
 [ -n "$disk" ] || { echo "FAIL no disk for the film"; exit 1; }
 pids=(); trap 'kill "${pids[@]}" 2>/dev/null; wait 2>/dev/null; diskutil quiet eject $disk' EXIT

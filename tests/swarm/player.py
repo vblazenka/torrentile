@@ -1,6 +1,6 @@
-"""Reads a film from bloodrent's web server like a player, while a slow peer is still sending it.
+"""Reads a film from Torrentile's web server like a player, while a slow peer is still sending it.
 Usage: player.py --log CLIENT_LOG --name FILE --data REFERENCE [--limit SECONDS] [--patience SECONDS]
-CLIENT_LOG is the output of `bloodrent --no-window --play`, which names the address."""
+CLIENT_LOG is the output of `torrentile --no-window --play`, which names the address."""
 import argparse, http.client, re, sys, time
 from urllib.parse import urlsplit
 

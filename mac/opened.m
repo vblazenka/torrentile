@@ -30,10 +30,10 @@ static void keep(uint32_t kind, NSString *text) {
     }
 }
 
-@interface BloodrentOpener : NSObject
+@interface TorrentileOpener : NSObject
 @end
 
-@implementation BloodrentOpener
+@implementation TorrentileOpener
 - (void)link:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
     (void)reply;
     keep(LINK, [event paramDescriptorForKeyword:keyDirectObject].stringValue);
@@ -57,17 +57,17 @@ static void keep(uint32_t kind, NSString *text) {
 @end
 
 // Call before the first window opens: an app that is started to open something is told so right then.
-void bloodrent_opened_listen(void) {
-    static BloodrentOpener *opener;
+void torrentile_opened_listen(void) {
+    static TorrentileOpener *opener;
     if (opener) return;
-    opener = [BloodrentOpener new];
+    opener = [TorrentileOpener new];
     g_waiting = [NSMutableArray new];
     g_kinds = [NSMutableArray new];
     [NSNotificationCenter.defaultCenter addObserver:opener selector:@selector(launching:) name:NSApplicationWillFinishLaunchingNotification object:nil];
 }
 
 // Takes the oldest item, puts its text in `out` as UTF-8 and returns its kind.
-uint32_t bloodrent_opened_next(uint8_t *out, uint64_t room, uint64_t *len) {
+uint32_t torrentile_opened_next(uint8_t *out, uint64_t room, uint64_t *len) {
     *len = 0;
     if (g_waiting.count > 0) {
         NSString *text = g_waiting.firstObject;
@@ -86,7 +86,7 @@ uint32_t bloodrent_opened_next(uint8_t *out, uint64_t room, uint64_t *len) {
 }
 
 // Shows a message and waits for OK. For when there will be no window to show it in.
-void bloodrent_opened_explain(const uint8_t *title, uint64_t title_len, const uint8_t *text, uint64_t text_len) {
+void torrentile_opened_explain(const uint8_t *title, uint64_t title_len, const uint8_t *text, uint64_t text_len) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];

@@ -1,4 +1,4 @@
-# bloodrent
+# Torrentile
 
 A BitTorrent client with a native window, in Blood. Folders, options and known limits: `README.md`.
 

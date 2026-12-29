@@ -1,6 +1,6 @@
 /// Opens a video or audio file in another program. The program gets an address on our own web server
 /// (`engine/player.blood`), so the file may still be downloading.
-namespace bloodrent.ui
+namespace torrentile.ui
 
 /// Players that can open an address, the preferred one first, and the ids macOS knows them by.
 const PLAYERS: [(str, str); 2] = [("VLC", "org.videolan.vlc"), ("IINA", "com.colliderli.iina")]
@@ -47,7 +47,7 @@ pub fn open_player(address: str) -> str needs { Opener } {
 
 /// Whether browsers play this type themselves. They save the others to disk, all of it.
 fn plays_in_browser(path: str) -> bool {
-    let kind = bloodrent.media.type_of(path) ?? return false
+    let kind = torrentile.media.type_of(path) ?? return false
     for k in ["video/mp4", "video/webm", "audio/mpeg", "audio/mp4", "audio/aac", "audio/flac", "audio/wav", "audio/ogg"] {
         if k == kind { return true }
     }

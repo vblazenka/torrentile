@@ -1,5 +1,5 @@
 /// Which addresses a stranger may send us to.
-namespace bloodrent.address
+namespace torrentile.address
 
 /// Whether `addr` is on the internet, rather than on this computer or the user's own network.
 ///

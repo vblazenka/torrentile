@@ -1,5 +1,5 @@
 /// The window: what it shows, and what the user can do in it.
-namespace bloodrent.ui
+namespace torrentile.ui
 
 @derive(Copy, Eq, Show)
 pub enum Filter { All, Downloading, Seeding, Paused }
@@ -40,7 +40,7 @@ pub enum Msg {
     /// Puts `text` on the clipboard. `what` names it in the message afterwards.
     Copy { text: str, what: str }
     /// Finder or a browser wants these opened.
-    Opened(Vec<bloodrent.opened.Item>)
+    Opened(Vec<torrentile.opened.Item>)
     /// Adds the links the user was asked about.
     AddOffered
     /// Closes the dialog if one is open, and the details otherwise.
@@ -77,9 +77,9 @@ priv const MAX_NOTICES: u64 = 3
 const ROWS: u64 = 500
 
 pub struct State {
-    pub snap: bloodrent.view.Snapshot
+    pub snap: torrentile.view.Snapshot
     /// What the user asked for since the caller last emptied it.
-    pub outbox: Vec<bloodrent.view.Command>
+    pub outbox: Vec<torrentile.view.Command>
     /// Addresses of files to open in a player. The caller of `on` does that after passing on `outbox`.
     pub to_play: Vec<str> = []
     /// What to put on the clipboard, and what to call it. The caller of `on` does that too.
@@ -106,12 +106,12 @@ pub struct State {
 }
 
 pub fn State.new(download_dir: str) -> State {
-    State { snap: bloodrent.view.Snapshot {}, outbox: [], download_dir: download_dir.clone() }
+    State { snap: torrentile.view.Snapshot {}, outbox: [], download_dir: download_dir.clone() }
 }
 
 /// Shows `snap` from now on. Call it on every `Msg.Tick`, even with an unchanged snapshot, so that
 /// the speed graphs and notices keep time.
-pub fn State.receive(mut s: State, move snap: bloodrent.view.Snapshot) {
+pub fn State.receive(mut s: State, move snap: torrentile.view.Snapshot) {
     for n in mut s.notices { n.ticks_left -= 1 }
     if s.pause > 0 && s.removing is .None { s.pause -= 1 }
     s.notices.retain({ n => n.ticks_left > 0 })
@@ -123,7 +123,7 @@ pub fn State.receive(mut s: State, move snap: bloodrent.view.Snapshot) {
     if gone { s.close_removal() }
 }
 
-priv fn State.remember(mut s: State, snap: bloodrent.view.Snapshot) {
+priv fn State.remember(mut s: State, snap: torrentile.view.Snapshot) {
     s.history.retain({ h => snap.torrents.find_index({ t => t.id == h.id }) is .Some(_) })
     for t in snap.torrents {
         let at = s.history.find_index({ h => h.id == t.id }) ?? s.history.len()
@@ -145,12 +145,12 @@ pub fn State.notify(mut s: State, text: str) {
 }
 
 /// The torrent numbered `id`, unless it is gone.
-pub fn State.find(s: State, id: u64) -> Option<view bloodrent.view.Torrent> {
+pub fn State.find(s: State, id: u64) -> Option<view torrentile.view.Torrent> {
     let at = s.snap.torrents.find_index({ t => t.id == id }) ?? return .None
     s.snap.torrents.get_view(at)
 }
 
-pub fn Filter.accepts(f: Filter, status: bloodrent.view.Status) -> bool {
+pub fn Filter.accepts(f: Filter, status: torrentile.view.Status) -> bool {
     match f {
         .All => true
         .Downloading => status == .Downloading || status == .FetchingInfo || status == .Checking || status == .Failed
@@ -338,7 +338,7 @@ fn reason(e: ui.desktop.Error) -> str {
 
 /// The one window, and the timer that sends `Msg.Tick`.
 pub fn shell(_s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
-    sh.window_with(ui.app.MAIN, "bloodrent", ui.app.WindowSpec {
+    sh.window_with(ui.app.MAIN, "Torrentile", ui.app.WindowSpec {
         kind: .Standard {
             initial_size: ui.app.Size.new(1180.0, 740.0)
             min: .Some(ui.app.Size.new(MIN_W, MIN_H))

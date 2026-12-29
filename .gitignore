@@ -1,5 +1,5 @@
-# Built programs: `blood build -o bloodrent` and packaging/make-app.sh
-/bloodrent
+# Built programs: `blood build -o torrentile` and packaging/make-app.sh
+/torrentile
 /build/
 
 # Blood's local store, if one is kept in the project

@@ -5,7 +5,7 @@
 ///
 /// Every program and web page on this computer can connect here. So a request has to name the secret, and
 /// gets nothing but the video and audio files of torrents in the list.
-namespace bloodrent.engine
+namespace torrentile.engine
 
 const PLAYER_LISTENER: u64 = std.u64.MAX - 3
 /// Players open several connections for one file.
@@ -71,8 +71,8 @@ pub fn Engine.serve_players(mut e: Engine, secret: str) needs { std.sys.Net, std
 /// Where a player finds a file, or nothing if it is no video or audio file.
 fn Engine.play_address(e: Engine, t: u64, file: u64) -> str {
     let f = e.torrents[t].info.files[file]
-    if e.play_port == 0 || f.pad || f.len == 0 || bloodrent.media.type_of(f.path) is .None { return "" }
-    bloodrent.media.address(e.play_port, e.play_secret, e.torrents[t].id, file, f.path)
+    if e.play_port == 0 || f.pad || f.len == 0 || torrentile.media.type_of(f.path) is .None { return "" }
+    torrentile.media.address(e.play_port, e.play_secret, e.torrents[t].id, file, f.path)
 }
 
 fn Engine.player_index(e: Engine, serial: u64) -> Option<u64> {
@@ -203,7 +203,7 @@ fn Engine.respond(mut e: Engine, q: u64, rx: [u8], head: http.RequestHead) {
     // A web page can point a name of its own at 127.0.0.1 and then read what it gets from there. The name
     // it used gives it away.
     if header_of(rx, head, "host") != "127.0.0.1:${e.play_port}" { return e.refuse(q, 403, "") }
-    let .Some((torrent, file)) = bloodrent.media.read_address(http.path(rx, head), e.play_secret) else { return e.refuse(q, 404, "") }
+    let .Some((torrent, file)) = torrentile.media.read_address(http.path(rx, head), e.play_secret) else { return e.refuse(q, 404, "") }
     let .Some(t) = e.find(torrent) else { return e.refuse(q, 404, "") }
     if file >= e.torrents[t].info.files.len() || e.play_address(t, file).is_empty() { return e.refuse(q, 404, "") }
     let offset = e.torrents[t].info.files[file].offset
@@ -224,7 +224,7 @@ fn Engine.respond(mut e: Engine, q: u64, rx: [u8], head: http.RequestHead) {
     let here = e.torrents[t].picker.have.has(at / e.torrents[t].info.piece_len)
     let r = Reading { torrent, file, at, end: offset + asked.end, waiting: if here { 0 } else { std.num.max(e.now, 1) } }
     if !here && !e.torrents[t].is_coming(at / e.torrents[t].info.piece_len) { return e.refuse(q, 503, "") }
-    let kind = bloodrent.media.type_of(e.torrents[t].info.files[file].path) ?? ""
+    let kind = torrentile.media.type_of(e.torrents[t].info.files[file].path) ?? ""
     http.StaticReply.write_head(http.FileHead {
         status: if range is .Some(_) { 206 } else { 200 }
         content_type: kind, etag, last_modified: "", total_len: size, range
@@ -337,8 +337,8 @@ priv fn Engine.readings_of(e: Engine, t: u64) -> Vec<Reading> {
 
 /// The pieces that `readings` need, the most urgent first: those that hold up a player, what each will read
 /// next, the ends of the files, and then what comes later.
-priv fn Torrent.stretches(t: Torrent, readings: Vec<Reading>, now: u64) -> Vec<bloodrent.pieces.Stretch> {
-    let out: Vec<bloodrent.pieces.Stretch> = []
+priv fn Torrent.stretches(t: Torrent, readings: Vec<Reading>, now: u64) -> Vec<torrentile.pieces.Stretch> {
+    let out: Vec<torrentile.pieces.Stretch> = []
     for r in readings {
         if r.waiting != 0 { t.push_stretch(mut out, r.at, r.at + 1, r.file, true, now > r.waiting + 2 * SECOND) }
     }
@@ -353,11 +353,11 @@ priv fn Torrent.stretches(t: Torrent, readings: Vec<Reading>, now: u64) -> Vec<b
 }
 
 /// Appends the pieces with the bytes from `from` to `to`, as far as they are in `file`.
-priv fn Torrent.push_stretch(t: Torrent, mut out: Vec<bloodrent.pieces.Stretch>, from: u64, to: u64, file: u64, soon: bool, late: bool) {
+priv fn Torrent.push_stretch(t: Torrent, mut out: Vec<torrentile.pieces.Stretch>, from: u64, to: u64, file: u64, soon: bool, late: bool) {
     let end = std.num.min(to, t.info.files[file].offset + t.info.files[file].len)
     if from >= end { return }
     let first = from / t.info.piece_len
-    out.push(bloodrent.pieces.Stretch { from: first, to: std.num.min((end - 1) / t.info.piece_len + 1, first + MAX_STRETCH), soon, late })
+    out.push(torrentile.pieces.Stretch { from: first, to: std.num.min((end - 1) / t.info.piece_len + 1, first + MAX_STRETCH), soon, late })
 }
 
 /// A player starts to read torrent `t` at a new place, `r`. Takes back what we asked peers for, unless it is

@@ -1,13 +1,13 @@
-namespace bloodrent.ui
+namespace torrentile.ui
 
-priv fn torrent(id: u64, status: bloodrent.view.Status) -> bloodrent.view.Torrent {
-    bloodrent.view.Torrent { id, name: "torrent $id", status, size: 1000, done: 400, path: "/dl/torrent $id" }
+priv fn torrent(id: u64, status: torrentile.view.Status) -> torrentile.view.Torrent {
+    torrentile.view.Torrent { id, name: "torrent $id", status, size: 1000, done: 400, path: "/dl/torrent $id" }
 }
 
 /// One torrent in each state but `Checking`, numbered from 1.
 fn sample() -> State {
     let s = State.new("/dl")
-    s.receive(bloodrent.view.Snapshot {
+    s.receive(torrentile.view.Snapshot {
         torrents: [torrent(1, .Downloading), torrent(2, .Seeding), torrent(3, .Paused), torrent(4, .Failed), torrent(5, .FetchingInfo)]
     })
     s
@@ -286,9 +286,9 @@ test "Play is there for files that can be played, and wakes a paused torrent" {
         let s = sample()
         s.tab = .Files
         for (id, expected) in [(1u64, "select 1;"), (3u64, "select 3;resume 3;")] {
-            s.snap.detail = .Some(bloodrent.view.Detail {
+            s.snap.detail = .Some(torrentile.view.Detail {
                 id, hash: "ab", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4
-                files: [bloodrent.view.File { index: 0, path: "a.txt", size: 10, done: 1 }, bloodrent.view.File { index: 1, path: "b.mp4", size: 10, done: 1, address: "http://x/b.mp4" }]
+                files: [torrentile.view.File { index: 0, path: "a.txt", size: 10, done: 1 }, torrentile.view.File { index: 1, path: "b.mp4", size: 10, done: 1, address: "http://x/b.mp4" }]
             })
             let r = Rig.open(s)
             r.press(mut s, row_of(id))
@@ -298,8 +298,8 @@ test "Play is there for files that can be played, and wakes a paused torrent" {
             s.to_play.clear()
         }
         // A file that was left out is taken in, even if all others are here.
-        let left_out = bloodrent.view.File { index: 7, chosen: false, path: "c.mp4", size: 10, done: 0, address: "http://x/c.mp4" }
-        s.snap.detail = .Some(bloodrent.view.Detail { id: 2, hash: "ab", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4, files: [move left_out] })
+        let left_out = torrentile.view.File { index: 7, chosen: false, path: "c.mp4", size: 10, done: 0, address: "http://x/c.mp4" }
+        s.snap.detail = .Some(torrentile.view.Detail { id: 2, hash: "ab", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4, files: [move left_out] })
         let cmds = ui.Cmds.new<Msg>()
         on(mut s, .Play { id: 2, address: "http://x/c.mp4" }, mut cmds)
         assert s.to_play == ["http://x/c.mp4"] && sent(mut s) == "take 7 of 2;" && s.snap.detail is .Some(d) && d.files[0].chosen
@@ -307,18 +307,18 @@ test "Play is there for files that can be played, and wakes a paused torrent" {
         // One that failed says why instead, and neither that nor a pause matters for a file that is here.
         s.snap.torrents[3].error = "The disk is full"
         for id in [4u64, 3u64] {
-            let files: Vec<bloodrent.view.File> = [
-                bloodrent.view.File { index: 0, path: "here.mp4", size: 10, done: 10, address: "http://x/here.mp4" }
-                bloodrent.view.File { index: 1, path: "b.mp4", size: 10, done: 1, address: "http://x/b.mp4" }
+            let files: Vec<torrentile.view.File> = [
+                torrentile.view.File { index: 0, path: "here.mp4", size: 10, done: 10, address: "http://x/here.mp4" }
+                torrentile.view.File { index: 1, path: "b.mp4", size: 10, done: 1, address: "http://x/b.mp4" }
             ]
-            s.snap.detail = .Some(bloodrent.view.Detail { id, hash: "ab", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4, files: move files })
+            s.snap.detail = .Some(torrentile.view.Detail { id, hash: "ab", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4, files: move files })
             on(mut s, .Play { id, address: "http://x/here.mp4" }, mut cmds)
             assert s.to_play == ["http://x/here.mp4"] && sent(mut s) == "" && s.notices.is_empty()
             s.to_play.clear()
         }
-        s.snap.detail = .Some(bloodrent.view.Detail {
+        s.snap.detail = .Some(torrentile.view.Detail {
             id: 4, hash: "ab", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4
-            files: [bloodrent.view.File { index: 1, path: "b.mp4", size: 10, done: 1, address: "http://x/b.mp4" }]
+            files: [torrentile.view.File { index: 1, path: "b.mp4", size: 10, done: 1, address: "http://x/b.mp4" }]
         })
         on(mut s, .Play { id: 4, address: "http://x/b.mp4" }, mut cmds)
         assert s.to_play.is_empty() && s.notices[0].text.contains("The disk is full")
@@ -329,7 +329,7 @@ test "a torrent that disappears takes its selection, dialog and history along" {
     let s = sample()
     s.selected = .Some(1)
     s.removing = .Some(Removal { id: 1, name: "x" })
-    s.receive(bloodrent.view.Snapshot { torrents: [torrent(2, .Seeding)] })
+    s.receive(torrentile.view.Snapshot { torrents: [torrent(2, .Seeding)] })
     assert s.selected is .None && s.removing is .None
     assert s.history.len() == 1 && s.history[0].id == 2
     assert sent(mut s) == "select none;"
@@ -348,12 +348,12 @@ test "the window opens with the first torrent" {
 
 test "history covers a minute and notices go away" {
     let s = sample()
-    s.receive(bloodrent.view.Snapshot { torrents: [torrent(1, .Downloading)], notices: ["Already in the list"] })
+    s.receive(torrentile.view.Snapshot { torrents: [torrent(1, .Downloading)], notices: ["Already in the list"] })
     assert s.notices.len() == 1
     for i in 0..200u64 {
         let t = torrent(1, .Downloading)
         t.down = i
-        s.receive(bloodrent.view.Snapshot { torrents: [move t] })
+        s.receive(torrentile.view.Snapshot { torrents: [move t] })
     }
     assert s.notices.is_empty()
     assert s.history[0].down.len() == HISTORY && s.history[0].down[HISTORY - 1] == 199
@@ -392,7 +392,7 @@ test "paths, files and trackers are named as people know them" {
     assert s.short_path("/Users/a/Downloads") == "~/Downloads" && s.short_path("/Users/a") == "~" && s.short_path("/Users/ab/x") == "/Users/ab/x"
     s.download_dir = "/Volumes/A large disk/Films"
     assert s.folder_name(false) == "Films"
-    let f = bloodrent.view.File { index: 0, path: "Sintel/music/cd 1/a.flac", size: 212_000_000, done: 165_360_000 }
+    let f = torrentile.view.File { index: 0, path: "Sintel/music/cd 1/a.flac", size: 212_000_000, done: 165_360_000 }
     assert f.name() == "a.flac" && f.state_text() == "music/cd 1 · 78% of 212 MB"
     f.path = "Sintel/a.flac"
     f.done = f.size
@@ -400,7 +400,7 @@ test "paths, files and trackers are named as people know them" {
     f.path = "a.flac"
     f.chosen = false
     assert f.name() == "a.flac" && f.state_text() == "Skipped · 212 MB"
-    let t = bloodrent.view.Tracker { url: "udp://tracker.example.org:1337/announce", status: "Working" }
+    let t = torrentile.view.Tracker { url: "udp://tracker.example.org:1337/announce", status: "Working" }
     assert t.host() == "tracker.example.org" && t.state_text() == "Working"
     t.seeds = .Some(1)
     t.leechers = .Some(8)
@@ -415,7 +415,7 @@ test "the info hash is copied whole" {
     provide { ui.desktop.Host.Memory } {
         let s = sample()
         s.selected = .Some(1)
-        s.snap.detail = .Some(bloodrent.view.Detail { id: 1, hash: "a9993e364706816aba3e25717850c26c9cd0d89d", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4 })
+        s.snap.detail = .Some(torrentile.view.Detail { id: 1, hash: "a9993e364706816aba3e25717850c26c9cd0d89d", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4 })
         let r = Rig.open(s)
         r.press(mut s, tab().child("hash").child("copy"))
         assert s.to_copy == .Some(("a9993e364706816aba3e25717850c26c9cd0d89d", "The info hash"))
@@ -430,11 +430,11 @@ test "every scene lays out cleanly at the smallest size" {
         let long = ""
         for _ in 0..60u64 { long.push("long name ") }
         s.snap.torrents[0].name = long.clone()
-        s.snap.detail = .Some(bloodrent.view.Detail {
-            id: 1, hash: "ab", dir: long.clone(), piece_len: 1, pieces: 10, pieces_done: 4, map: [bloodrent.view.Cell { have: 9, arriving: true }]
-            files: [bloodrent.view.File { index: 0, path: long.clone(), size: 10, done: 1, address: "http://x/a.mp4" }]
-            peers: [bloodrent.view.Peer { address: "1.2.3.4:5", client: long.clone(), permille: 10, down: 1, up: 1 }]
-            trackers: [bloodrent.view.Tracker { url: long.clone(), status: long.clone() }]
+        s.snap.detail = .Some(torrentile.view.Detail {
+            id: 1, hash: "ab", dir: long.clone(), piece_len: 1, pieces: 10, pieces_done: 4, map: [torrentile.view.Cell { have: 9, arriving: true }]
+            files: [torrentile.view.File { index: 0, path: long.clone(), size: 10, done: 1, address: "http://x/a.mp4" }]
+            peers: [torrentile.view.Peer { address: "1.2.3.4:5", client: long.clone(), permille: 10, down: 1, up: 1 }]
+            trackers: [torrentile.view.Tracker { url: long.clone(), status: long.clone() }]
         })
         for (w, h) in [(MIN_W, MIN_H), (ROOMY, MIN_H), (1180.0f32, 740.0f32)] {
             let scene = ui.Scene.open<Msg>(2048, w, h)
@@ -476,9 +476,9 @@ priv fn with_files(n: u64) -> State {
     let s = sample()
     s.tab = .Files
     s.selected = .Some(1)
-    let files: Vec<bloodrent.view.File> = []
-    for i in 0..n { files.push(bloodrent.view.File { index: 10 + i, path: "t/file $i", size: 10, done: 0 }) }
-    s.snap.detail = .Some(bloodrent.view.Detail { id: 1, hash: "ab", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4, files: move files })
+    let files: Vec<torrentile.view.File> = []
+    for i in 0..n { files.push(torrentile.view.File { index: 10 + i, path: "t/file $i", size: 10, done: 0 }) }
+    s.snap.detail = .Some(torrentile.view.Detail { id: 1, hash: "ab", dir: "/dl", piece_len: 1, pieces: 10, pieces_done: 4, files: move files })
     s
 }
 

@@ -1,5 +1,5 @@
 /// Moves files to the Trash, from where the user can put them back. The other half is `trash.m`.
-namespace bloodrent.trash
+namespace torrentile.trash
 
 pub shareable service Bin {
     /// Moves a file, or a folder with everything in it.
@@ -8,7 +8,7 @@ pub shareable service Bin {
 
 pub shareable extern service Sys {
     @target(os = "macos")
-    fn put(path: [u8]) -> u32 = "bloodrent_trash_put"
+    fn put(path: [u8]) -> u32 = "torrentile_trash_put"
 }
 
 pub layer Bin.Mac: Bin needs { Sys } {

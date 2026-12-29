@@ -2,7 +2,7 @@
 ///
 /// `Engine.step` waits for something to happen and deals with it. Trackers are slow, so announcing is
 /// left to other threads: the caller takes `jobs`, runs them, and hands back the replies.
-namespace bloodrent.engine
+namespace torrentile.engine
 
 pub const SECOND: u64 = 1_000_000_000
 
@@ -36,14 +36,14 @@ pub layer Names.Live: Names needs { std.os.Libc } {
 /// Something slow, to be done on another thread.
 pub enum Job {
     /// Give the reply to `Engine.announced`. With `then_stop`, announce `.Stopped` after it.
-    Announce { torrent: u64, announce: bloodrent.tracker.Announce, then_stop: bool }
+    Announce { torrent: u64, announce: torrentile.tracker.Announce, then_stop: bool }
     /// Give the addresses to `Engine.resolved`.
     Resolve { host: str, port: u16 }
 }
 
 pub struct Engine {
     pub torrents: Vec<Torrent> = []
-    peers: Vec<bloodrent.peer.Peer> = []
+    peers: Vec<torrentile.peer.Peer> = []
     poller: std.sys.Poller
     listener: Option<i32> = .None
     pub port: u16 = 0
@@ -58,7 +58,7 @@ pub struct Engine {
     pub selected: Option<u64> = .None
     pub notices: Vec<str> = []
     pub jobs: Vec<Job> = []
-    dht: bloodrent.dht.Dht
+    dht: torrentile.dht.Dht
     /// `.None` when the DHT is off.
     dht_socket: Option<i32> = .None
     next_bootstrap: u64 = 0
@@ -83,9 +83,9 @@ priv enum Step { Moved(u64), Blocked, Ended }
 /// still works, but only connects outwards.
 pub fn Engine.open(state_dir: str, move poller: std.sys.Poller, seed: u64, ports: [u16]) -> Engine needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
     let random = std.rand.seeded(seed)
-    let id: [u8; 20] = b"-Bd0100-............"
+    let id: [u8; 20] = b"-Ti0100-............"
     for i in 8..20u64 { id[i] = "0123456789abcdefghijklmnopqrstuvwxyz".byte(random.below(36)) }
-    let dht = bloodrent.dht.Dht.new(random.next())
+    let dht = torrentile.dht.Dht.new(random.next())
     let e = Engine { poller: move poller, peer_id: id, random, state_dir: state_dir.clone(), now: std.sys.Clock.now(), dht: move dht }
     for port in ports {
         if e.listen_on(port) { return e }
@@ -144,7 +144,7 @@ pub fn Engine.find(e: Engine, id: u64) -> Option<u64> { e.torrents.find_index({ 
 /// Remembers a possible peer for torrent `t`. Strangers may only name addresses on the internet. Whoever
 /// is on the user's network themselves (`near`) may name others there.
 fn Engine.offer(mut e: Engine, t: u64, addr: std.sys.SocketAddr, near: bool) {
-    if near || e.allow_private || bloodrent.address.is_public(addr) { e.torrents[t].add_candidate(addr) }
+    if near || e.allow_private || torrentile.address.is_public(addr) { e.torrents[t].add_candidate(addr) }
 }
 
 fn Engine.peer_index(e: Engine, serial: u64) -> Option<u64> {
@@ -222,7 +222,7 @@ fn Engine.accept_all(mut e: Engine) needs { Names, std.sys.Net, std.sys.Poll } {
 }
 
 /// Starts to look after the connected or connecting socket `fd`. `torrent` is 0 for an incoming one.
-fn Engine.adopt(mut e: Engine, fd: i32, addr: Option<std.sys.SocketAddr>, torrent: u64, phase: bloodrent.peer.Phase) needs { std.sys.Net, std.sys.Poll } {
+fn Engine.adopt(mut e: Engine, fd: i32, addr: Option<std.sys.SocketAddr>, torrent: u64, phase: torrentile.peer.Phase) needs { std.sys.Net, std.sys.Poll } {
     e.last_serial += 1
     let serial = e.last_serial
     // A connecting socket is ready to write once it is connected.
@@ -233,9 +233,9 @@ fn Engine.adopt(mut e: Engine, fd: i32, addr: Option<std.sys.SocketAddr>, torren
             return
         }
     }
-    e.peers.push(bloodrent.peer.Peer {
+    e.peers.push(torrentile.peer.Peer {
         serial, fd, addr, incoming: torrent == 0, torrent, phase
-        opened: e.now, heard: e.now, spoke: e.now, has: bloodrent.pieces.Bitfield.new(0)
+        opened: e.now, heard: e.now, spoke: e.now, has: torrentile.pieces.Bitfield.new(0)
     })
 }
 
@@ -285,7 +285,7 @@ fn Engine.take_back(mut e: Engine, p: u64) {
 }
 
 /// Takes back the request for `b`, which peer `p` was asked for, and lets others be asked for it.
-fn Engine.withdraw(mut e: Engine, p: u64, t: u64, b: bloodrent.wire.Block) {
+fn Engine.withdraw(mut e: Engine, p: u64, t: u64, b: torrentile.wire.Block) {
     e.peers[p].withdraw(b, e.now)
     e.torrents[t].picker.release(b)
 }
@@ -305,7 +305,7 @@ fn Engine.on_ready(mut e: Engine, p: u64, ev: std.sys.PollEvent) needs { std.sys
         if !connected { return e.close(p) }
         e.peers[p].phase = .Handshaking
         e.peers[p].opened = e.now
-        bloodrent.wire.push_handshake(mut e.peers[p].tx, e.torrents[t].source.hash, e.peer_id)
+        torrentile.wire.push_handshake(mut e.peers[p].tx, e.torrents[t].source.hash, e.peer_id)
         e.watch(p, false)
         return
     }
@@ -437,7 +437,7 @@ fn Engine.tend_peer(mut e: Engine, p: u64) needs { std.sys.Net, std.sys.Poll } {
         return
     }
     if e.now > e.peers[p].heard + 150 * SECOND { return e.close(p) }
-    if e.now > e.peers[p].spoke + 90 * SECOND { bloodrent.wire.push_keep_alive(mut e.peers[p].tx) }
+    if e.now > e.peers[p].spoke + 90 * SECOND { torrentile.wire.push_keep_alive(mut e.peers[p].tx) }
     if !e.peers[p].pending.is_empty() && e.now > e.peers[p].progress + 20 * SECOND {
         e.peers[p].snubbed = true
         e.take_back(p)
@@ -500,7 +500,7 @@ fn Engine.choose_unchoked(mut e: Engine, t: u64) {
         let choke = !chosen.contains(e.peers[i].serial)
         if choke == e.peers[i].we_choke { continue }
         e.peers[i].we_choke = choke
-        bloodrent.wire.push_flag(mut e.peers[i].tx, if choke { .Choke } else { .Unchoke })
+        torrentile.wire.push_flag(mut e.peers[i].tx, if choke { .Choke } else { .Unchoke })
         if choke { e.peers[i].asked.clear() }
     }
 }

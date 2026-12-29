@@ -1,22 +1,22 @@
 /// Runs the engine on one thread and its slow jobs on a few others, and passes messages between
 /// them and the window.
-namespace bloodrent.session
+namespace torrentile.session
 
 /// The usual BitTorrent ports, so that a rule in the user's router keeps working.
 const PORTS: [u16; 9] = [6881, 6882, 6883, 6884, 6885, 6886, 6887, 6888, 6889]
 const PUBLISH_EVERY: u64 = 300_000_000
 
 enum Reply {
-    Announced { torrent: u64, url: str, reply: Option<bloodrent.tracker.Reply>, error: str }
+    Announced { torrent: u64, url: str, reply: Option<torrentile.tracker.Reply>, error: str }
     Resolved(Vec<std.sys.SocketAddr>)
 }
 
 struct Board {
-    commands: Vec<bloodrent.view.Command> = []
+    commands: Vec<torrentile.view.Command> = []
     replies: Vec<Reply> = []
     /// What to tell the user besides what the engine says.
     notices: Vec<str> = []
-    snapshot: Option<bloodrent.view.Snapshot> = .None
+    snapshot: Option<torrentile.view.Snapshot> = .None
     /// Jobs and files to play that are queued or being worked on.
     working: u64 = 0
 }
@@ -25,7 +25,7 @@ struct Board {
 pub struct Session {
     // `with_mutex` copies its value in and out; a `Vec` keeps that to a few words.
     board: std.sync.Shared<std.sync.Mutex<Vec<Board>>>
-    jobs: std.sync.Channel<bloodrent.engine.Job>
+    jobs: std.sync.Channel<torrentile.engine.Job>
     /// Addresses of files to open in a player.
     to_play: std.sync.Channel<str>
     /// Carries the poller to the engine's thread.
@@ -38,7 +38,7 @@ pub fn Session.open() -> Session needs { std.sys.Poll } fails { std.sys.IoError 
     let waker = poller.waker(std.sys.WAKE_TOKEN)?
     let handover = std.sync.Channel.new<std.sys.Poller>(1)
     let _ = handover.send(move poller)
-    Session { board: std.sync.Shared.new_mutex<Vec<Board>>([Board {}]), jobs: std.sync.Channel.unbounded<bloodrent.engine.Job>(), to_play: std.sync.Channel.unbounded<str>(), poller: move handover, waker: move waker }
+    Session { board: std.sync.Shared.new_mutex<Vec<Board>>([Board {}]), jobs: std.sync.Channel.unbounded<torrentile.engine.Job>(), to_play: std.sync.Channel.unbounded<str>(), poller: move handover, waker: move waker }
 }
 
 pub fn Session.release(move s: Session) {
@@ -51,13 +51,13 @@ pub fn Session.release(move s: Session) {
 }
 
 /// Asks the engine to do something.
-pub fn Session.send(s: Session, move command: bloodrent.view.Command) {
+pub fn Session.send(s: Session, move command: torrentile.view.Command) {
     std.sync.Shared.with_mutex(s.board, { mut b => b[0].commands.push(move command) })
     s.waker.wake()
 }
 
 /// The newest snapshot, if there is one since the last call.
-pub fn Session.latest(s: Session) -> Option<bloodrent.view.Snapshot> {
+pub fn Session.latest(s: Session) -> Option<torrentile.view.Snapshot> {
     std.sync.Shared.with_mutex(s.board, { mut b =>
         let snapshot = std.mem.take(mut b[0].snapshot)
         if move snapshot is .Some(found) {
@@ -110,14 +110,14 @@ pub struct Network {
 }
 
 /// The engine's thread; run it once. Returns after `Command.Quit`, when everything is saved.
-pub fn Session.run_engine(s: Session, state_dir: str, seed: u64, network: Network) needs { bloodrent.engine.Names, bloodrent.trash.Bin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn Session.run_engine(s: Session, state_dir: str, seed: u64, network: Network) needs { torrentile.engine.Names, torrentile.trash.Bin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let poller = s.poller.recv() catch { std.sync.ChannelClosed { .. } => return }
-    let e = bloodrent.engine.Engine.open(state_dir, move poller, seed, PORTS)
+    let e = torrentile.engine.Engine.open(state_dir, move poller, seed, PORTS)
     e.allow_private = network.allow_private
     e.limit_descriptors(network.descriptors)
     e.serve_players(network.play_secret)
-    if network.dht { e.join_dht(bloodrent.resume.load_nodes(state_dir)) }
-    for r in bloodrent.resume.load_all(state_dir) { e.restore(r.clone()) }
+    if network.dht { e.join_dht(torrentile.resume.load_nodes(state_dir)) }
+    for r in torrentile.resume.load_all(state_dir) { e.restore(r.clone()) }
     let next_publish: u64 = 0
     let quit = false
     while !quit {
@@ -143,14 +143,14 @@ pub fn Session.run_engine(s: Session, state_dir: str, seed: u64, network: Networ
     }
 }
 
-fn Session.queue(s: Session, move jobs: Vec<bloodrent.engine.Job>) {
+fn Session.queue(s: Session, move jobs: Vec<torrentile.engine.Job>) {
     let n = jobs.len()
     if n == 0 { return }
     std.sync.Shared.with_mutex(s.board, { mut b => b[0].working += n })
     for j in move jobs { let _ = s.jobs.send(move j) }
 }
 
-fn Session.publish(s: Session, move snap: bloodrent.view.Snapshot) {
+fn Session.publish(s: Session, move snap: torrentile.view.Snapshot) {
     std.sync.Shared.with_mutex(s.board, { mut b =>
         // Nobody has read the last one: keep its messages.
         if b[0].snapshot is .Some(old) {
@@ -175,13 +175,13 @@ pub fn Session.run_jobs(s: Session, allow_private: bool) needs { http.Client, st
     }
 }
 
-fn do_job(job: bloodrent.engine.Job, allow_private: bool) -> Reply needs { http.Client, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } {
+fn do_job(job: torrentile.engine.Job, allow_private: bool) -> Reply needs { http.Client, std.sys.Clock, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Random } {
     match job {
         .Announce { torrent, announce, then_stop } => {
-            let result = try bloodrent.tracker.announce(announce, allow_private)
+            let result = try torrentile.tracker.announce(announce, allow_private)
             if then_stop {
                 // Nothing is left to do with the answer.
-                let _ = try bloodrent.tracker.announce(bloodrent.tracker.Announce { event: .Stopped, ..announce.clone() }, allow_private)
+                let _ = try torrentile.tracker.announce(torrentile.tracker.Announce { event: .Stopped, ..announce.clone() }, allow_private)
             }
             let error = if result is .Err(e) { e.message.clone() } else { "" }
             .Announced { torrent, url: announce.url.clone(), reply: (move result).ok(), error }

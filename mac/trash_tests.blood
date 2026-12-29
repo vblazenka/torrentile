@@ -1,4 +1,4 @@
-namespace bloodrent.trash
+namespace torrentile.trash
 
 /// A Trash for the disk in memory. It is emptied at once.
 pub layer Bin.Shredder: Bin needs { std.sys.Fs } {

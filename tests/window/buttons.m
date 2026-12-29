@@ -2,7 +2,7 @@
 // The window is made as the `ui` package makes ours.
 #import <AppKit/AppKit.h>
 
-void bloodrent_window_place_buttons(void);
+void torrentile_window_place_buttons(void);
 
 static NSWindow *window;
 static int failed;
@@ -37,7 +37,7 @@ int main(void) {
         window.toolbar = toolbar;
         window.toolbarStyle = NSWindowToolbarStyleUnified;
         [window orderFrontRegardless];
-        bloodrent_window_place_buttons();
+        torrentile_window_place_buttons();
         check("opening", true);
         [window setFrame:NSMakeRect(100, 100, 900, 600) display:YES];
         if (!placed()) { printf("FAIL the window buttons jump while the window is resized\n"); failed = 1; }

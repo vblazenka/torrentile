@@ -1,6 +1,6 @@
 #!/bin/bash
 # Opens files and links with the app the way Finder and browsers do, in about 40 seconds.
-#   tests/links/run.sh [APP]     builds build/bloodrent.app when none is given
+#   tests/links/run.sh [APP]     builds build/Torrentile.app when none is given
 # Works on a copy with its own identifier that claims no links or files, so that it never becomes the
 # program this Mac opens them with. Look at build/links/*.png afterwards; for those the terminal needs the
 # Screen Recording permission.
@@ -8,7 +8,7 @@ set -u
 cd "$(dirname "$0")/../.."
 w=$PWD/build/links; rm -rf "$w"; mkdir -p "$w"
 app=${1:-}
-if [ -z "$app" ]; then packaging/make-app.sh || exit 1; app=build/bloodrent.app; fi
+if [ -z "$app" ]; then packaging/make-app.sh || exit 1; app=build/Torrentile.app; fi
 [ -d "$app" ] || { echo "no app at $app"; exit 1; }
 failed=0
 verdict() { if [ "$2" = 0 ]; then echo "ok   $1"; else echo "FAIL $1 (see $w)"; failed=1; fi; }
@@ -18,20 +18,20 @@ plist=$app/Contents/Info.plist
   && [ "$(plutil -extract CFBundleDocumentTypes.0.LSItemContentTypes.0 raw "$plist")" = "$(plutil -extract UTImportedTypeDeclarations.0.UTTypeIdentifier raw "$plist")" ]
 verdict "the app declares magnet links and torrent files" $?
 
-copy=$w/bloodrent-test.app; cp -R "$app" "$copy"
-plutil -replace CFBundleIdentifier -string org.bloodrent.test "$copy/Contents/Info.plist"
+copy=$w/torrentile-test.app; cp -R "$app" "$copy"
+plutil -replace CFBundleIdentifier -string org.torrentile.test "$copy/Contents/Info.plist"
 for key in CFBundleURLTypes CFBundleDocumentTypes UTImportedTypeDeclarations; do plutil -remove $key "$copy/Contents/Info.plist"; done
 # Without a copy that runs, `open` starts a new one, without options. It must not find the user's own list.
 plutil -replace CFBundleExecutable -string launch "$copy/Contents/Info.plist"
 cat > "$copy/Contents/MacOS/launch" <<LAUNCH
 #!/bin/bash
-exec "$copy/Contents/MacOS/bloodrent" --state "$w/stray" --dir "$w/dl" --no-dht "\$@"
+exec "$copy/Contents/MacOS/torrentile" --state "$w/stray" --dir "$w/dl" --no-dht "\$@"
 LAUNCH
 chmod +x "$copy/Contents/MacOS/launch"
 codesign --force --sign - "$copy" 2>/dev/null
 swiftc -O tests/window/window-id.swift -o "$w/window-id" || exit 1
 
-pid_of() { pgrep -f "$copy/Contents/MacOS/bloodrent .*--state $w/$1 "; }
+pid_of() { pgrep -f "$copy/Contents/MacOS/torrentile .*--state $w/$1 "; }
 register=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 trap 'pkill -f "$copy/Contents/MacOS/"; $register -u "$copy"' EXIT
 
@@ -60,13 +60,13 @@ await one 4:name6:second 1 && await one 4:name7:many 70; verdict "the running ap
 open -a "$copy" "$(link a Asked%20one)" "$(link b Asked%20two)"
 sleep 1.5; shoot one question
 [ "$(saved one Asked)" = 0 ] && pid_of one > /dev/null; verdict "links are not added without a yes" $?
-[ "$(pgrep -f "$copy/Contents/MacOS/bloodrent" | wc -l | tr -d ' ')" = 1 ]; verdict "it is still one app" $?
+[ "$(pgrep -f "$copy/Contents/MacOS/torrentile" | wc -l | tr -d ' ')" = 1 ]; verdict "it is still one app" $?
 at 10; await one Asked 2; verdict "links are added after a yes" $?
 open -a "$copy" "$(link c Refused)"; at 19
 [ "$(saved one Refused)" = 0 ] && pid_of one > /dev/null; verdict "links are dropped after a no" $?
 
 # A second copy must not touch the same list. It waits 5 seconds for the first to go.
-"$copy/Contents/MacOS/bloodrent" --no-window --no-dht --state "$w/one" --dir "$w/dl" > "$w/second-copy.log" 2>&1 & second=$!
+"$copy/Contents/MacOS/torrentile" --no-window --no-dht --state "$w/one" --dir "$w/dl" > "$w/second-copy.log" 2>&1 & second=$!
 for _ in $(seq 80); do kill -0 $second 2>/dev/null || break; sleep 0.1; done
 kill $second 2>/dev/null; wait $second
 [ $? = 1 ] && grep -q "already running" "$w/second-copy.log"; verdict "a second copy leaves the list alone" $?

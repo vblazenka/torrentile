@@ -4,7 +4,7 @@
 #include <errno.h>
 
 // Returns 0, or an `errno` that says why not. Any thread may call this.
-uint32_t bloodrent_trash_put(const uint8_t *path, uint64_t len) {
+uint32_t torrentile_trash_put(const uint8_t *path, uint64_t len) {
     @autoreleasepool {
         NSString *text = [[NSString alloc] initWithBytes:path length:len encoding:NSUTF8StringEncoding];
         if (text.length == 0) return ENOENT;

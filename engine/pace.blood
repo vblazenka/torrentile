@@ -1,6 +1,6 @@
 /// Shares out the pieces that players need soon. One slow or silent peer among many good ones must not hold
 /// up what everybody waits for.
-namespace bloodrent.engine
+namespace torrentile.engine
 
 /// How much later than others a peer may be. To take back what it was asked for, it has to be twice that, or
 /// requests would go back and forth.
@@ -82,13 +82,13 @@ priv fn Engine.take_piece(mut e: Engine, p: u64, q: u64, t: u64, d: Due, ours: u
         if who != e.peers[q].serial { return }
         // Peer `q` is under suspicion and has all of the piece to itself. What it sent can't be mixed with
         // what others send, or they would come under suspicion too.
-        let blocks = missing / bloodrent.wire.BLOCK_LEN + 1
+        let blocks = missing / torrentile.wire.BLOCK_LEN + 1
         if e.peers[q].time_for(blocks, now) <= enough + e.peers[p].time_for(blocks, now) { return }
         for b in e.peers[q].pending.clone() { if b.piece.to_u64() == d.piece { e.peers[q].withdraw(b, now) } }
         return e.torrents[t].picker.discard(d.piece)
     }
     // Counted before anything is taken, which changes the times.
-    let late: Vec<bloodrent.wire.Block> = []
+    let late: Vec<torrentile.wire.Block> = []
     for i in 0..e.peers[q].pending.len() {
         let b = e.peers[q].pending[i]
         if b.piece.to_u64() == d.piece && e.peers[q].time_for(i + 1, now) > enough { late.push(b) }

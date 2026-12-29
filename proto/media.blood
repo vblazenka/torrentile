@@ -1,5 +1,5 @@
 /// The files that a player can open, and the addresses it gets for them.
-namespace bloodrent.media
+namespace torrentile.media
 
 /// The media type of a video or audio file, by its name. `.None` for anything else.
 pub fn type_of(path: str) -> Option<str> {
@@ -34,7 +34,7 @@ pub fn address(port: u16, token: str, torrent: u64, file: u64, path: str) -> str
     let name = std.path.file_name(path) ?? path.clone()
     let dot = name.rfind(".") ?? name.len()
     let out = "http://127.0.0.1:$port/$token/$torrent/$file/"
-    push_escaped(mut out, bloodrent.text.printable(name[..dot], 200))
+    push_escaped(mut out, torrentile.text.printable(name[..dot], 200))
     push_escaped(mut out, name[dot..])
     out
 }

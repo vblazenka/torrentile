@@ -1,12 +1,12 @@
 /// Asking a tracker for peers, over HTTP(S) (BEP 3, 7 and 23) or UDP (BEP 15).
-namespace bloodrent.tracker
+namespace torrentile.tracker
 
 @derive(Copy, Eq, Show)
 pub enum Event { Regular, Started, Stopped, Completed }
 
 pub struct Announce {
     pub url: str
-    pub hash: bloodrent.meta.InfoHash
+    pub hash: torrentile.meta.InfoHash
     pub peer_id: [u8; 20]
     /// Where we accept connections.
     pub port: u16
@@ -80,11 +80,11 @@ pub fn http_url(a: Announce) -> str {
 
 /// Reads an HTTP tracker's reply.
 pub fn parse_http(body: [u8]) -> Reply fails { Error } {
-    let v = bloodrent.bencode.decode(body) catch { _ => fail failed("The tracker's answer was not understood") }
-    if v.get_text("failure reason") is .Some(reason) { fail failed("Tracker: ${bloodrent.text.printable(reason, 200)}") }
+    let v = torrentile.bencode.decode(body) catch { _ => fail failed("The tracker's answer was not understood") }
+    if v.get_text("failure reason") is .Some(reason) { fail failed("Tracker: ${torrentile.text.printable(reason, 200)}") }
     let peers: Vec<std.sys.SocketAddr> = []
     if v.get("peers") is .Some(p) {
-        if p.bytes() is .Some(compact) { bloodrent.wire.read_compact(compact, false, mut peers) }
+        if p.bytes() is .Some(compact) { torrentile.wire.read_compact(compact, false, mut peers) }
         // The original form: a list of dictionaries.
         if p.items() is .Some(list) {
             for i in 0..list.len() {
@@ -94,7 +94,7 @@ pub fn parse_http(body: [u8]) -> Reply fails { Error } {
             }
         }
     }
-    if v.get_bytes("peers6") is .Some(compact) { bloodrent.wire.read_compact(compact, true, mut peers) }
+    if v.get_bytes("peers6") is .Some(compact) { torrentile.wire.read_compact(compact, true, mut peers) }
     Reply { interval: v.get_u64("interval") ?? 1800, seeds: v.get_u64("complete"), leechers: v.get_u64("incomplete"), peers: move peers }
 }
 
@@ -136,7 +136,7 @@ pub fn udp_announce(a: Announce, connection: u64, tx: u32, key: u32) -> std.byte
 priv fn udp_body(rx: [u8], action: u32, tx: u32) -> Option<Vec<u8>> fails { Error } {
     if rx.len() < 8 || std.bytes.load_u32_be(rx, 4) != tx { return .None }
     let got = std.bytes.load_u32_be(rx, 0)
-    if got == 3 { fail failed("Tracker: ${bloodrent.text.printable(std.text.from_utf8_lossy(rx[8..]), 200)}") }
+    if got == 3 { fail failed("Tracker: ${torrentile.text.printable(std.text.from_utf8_lossy(rx[8..]), 200)}") }
     if got == action { .Some(rx[8..].to_vec()) } else { .None }
 }
 
@@ -144,7 +144,7 @@ priv fn udp_body(rx: [u8], action: u32, tx: u32) -> Option<Vec<u8>> fails { Erro
 pub fn parse_udp(body: [u8], v6: bool) -> Reply fails { Error } {
     if body.len() < 12 { fail failed("The tracker's answer was not understood") }
     let peers: Vec<std.sys.SocketAddr> = []
-    bloodrent.wire.read_compact(body[12..], v6, mut peers)
+    torrentile.wire.read_compact(body[12..], v6, mut peers)
     Reply {
         interval: std.bytes.load_u32_be(body, 0).to_u64()
         leechers: .Some(std.bytes.load_u32_be(body, 4).to_u64())
@@ -163,7 +163,7 @@ priv fn announce_udp(a: Announce, allow_private: bool) -> Reply needs { std.sys.
     let ips = std.sys.Dns.resolve(host) catch { _ => fail failed("The tracker's address was not found") }
     let addrs = std.sys.SocketAddr.from_dns(ips, port) catch { _ => fail failed("The tracker's address was not found") }
     if !allow_private && !addrs.is_empty() {
-        addrs.retain({ x => bloodrent.address.is_public(x) })
+        addrs.retain({ x => torrentile.address.is_public(x) })
         if addrs.is_empty() { fail failed("The tracker is on a private network") }
     }
     // Prefer IPv4: many networks have no working IPv6.

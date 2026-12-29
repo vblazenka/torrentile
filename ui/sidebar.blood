@@ -1,5 +1,5 @@
 /// The left column: which torrents to show, how fast it goes, and where downloads go.
-namespace bloodrent.ui
+namespace torrentile.ui
 
 /// With the rule at its edge.
 const SIDEBAR_W: f32 = 208.0
@@ -62,7 +62,7 @@ priv fn filter_item(mut v: ui.View<Msg>, f: Filter, n: u64, chosen: bool, compac
 }
 
 priv fn speed(mut v: ui.View<Msg>, key: str, which: Icon, ink: u32, rate: u64, compact: bool) {
-    let (n, unit) = bloodrent.text.speed_parts(rate)
+    let (n, unit) = torrentile.text.speed_parts(rate)
     v.row(key, ui.Box { gap: if compact { 8.0 } else { 10.0 }, align: .Center }) { mut v =>
         icon(mut v, "icon", which, 16.0, ink, 1.75)
         if compact {

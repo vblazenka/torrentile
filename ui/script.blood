@@ -1,5 +1,5 @@
 /// Presses buttons by the clock, to try the real window, engine and disk with nobody at the mouse.
-namespace bloodrent.ui
+namespace torrentile.ui
 
 /// One action per line, after the second it happens at. Blank lines and lines from `#` are skipped.
 ///

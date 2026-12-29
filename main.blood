@@ -1,10 +1,10 @@
 /// A BitTorrent client with a window.
 ///
-///   bloodrent [--dir FOLDER] [--state FOLDER] [--no-window] [FILE.torrent | MAGNET]...
-namespace bloodrent
+///   torrentile [--dir FOLDER] [--state FOLDER] [--no-window] [FILE.torrent | MAGNET]...
+namespace torrentile
 
 const HELP: str = """
-    bloodrent [options] [FILE.torrent | MAGNET]...
+    torrentile [options] [FILE.torrent | MAGNET]...
 
       --dir FOLDER     where new downloads go (default: the last one, or ~/Downloads)
       --state FOLDER   where the list of torrents is kept
@@ -39,7 +39,7 @@ struct Options {
     dht: bool = true
     /// Off by default, so that a torrent can't make us send requests to devices on the user's network.
     private_trackers: bool = false
-    /// A file for `bloodrent.ui.Script`.
+    /// A file for `torrentile.ui.Script`.
     script: Option<str> = .None
     /// Nobody is there to close a message.
     unattended: bool = false
@@ -49,7 +49,7 @@ struct Options {
 
 /// Reads the command line. `home` is the user's home folder.
 fn parse_options(args: Vec<str>, home: str) -> Options fails { BadUsage } {
-    let o = Options { state: std.path.join(home, "Library/Application Support/bloodrent") }
+    let o = Options { state: std.path.join(home, "Library/Application Support/Torrentile") }
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
@@ -92,7 +92,7 @@ pub fn main() -> u8 {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio
         std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live
-        bloodrent.engine.Names.Live, bloodrent.opened.Sys, bloodrent.ui.Opener.Live, bloodrent.trash.Sys, bloodrent.trash.Bin.Mac, bloodrent.window.Sys, http.DnsLookup, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live
+        torrentile.engine.Names.Live, torrentile.opened.Sys, torrentile.ui.Opener.Live, torrentile.trash.Sys, torrentile.trash.Bin.Mac, torrentile.window.Sys, http.DnsLookup, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live
         std.os.Libc, std.tasks.PoolTasks
     } {
         let home = std.sys.Env.var("HOME") ?? "."
@@ -106,11 +106,11 @@ pub fn main() -> u8 {
         provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: options.private_trackers }) } {
             run(options, home, move script) catch {
                 std.sys.IoError { kind, path } => {
-                    std.sys.Stdio.eprintln("bloodrent: $path: ${kind.message()}")
+                    std.sys.Stdio.eprintln("torrentile: $path: ${kind.message()}")
                     1
                 }
                 std.os.Errno { code } => {
-                    std.sys.Stdio.eprintln("bloodrent: could not start (error $code)")
+                    std.sys.Stdio.eprintln("torrentile: could not start (error $code)")
                     1
                 }
             }
@@ -119,34 +119,34 @@ pub fn main() -> u8 {
 }
 
 fn explain_usage(message: str) -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("bloodrent: $message\n\n$HELP")
+    std.sys.Stdio.eprintln("torrentile: $message\n\n$HELP")
     2
 }
 
-fn load_script(path: Option<str>) -> bloodrent.ui.Script needs { std.sys.Fs } fails { BadUsage } {
-    let .Some(p) = path else { return bloodrent.ui.Script.new() }
+fn load_script(path: Option<str>) -> torrentile.ui.Script needs { std.sys.Fs } fails { BadUsage } {
+    let .Some(p) = path else { return torrentile.ui.Script.new() }
     let text = std.sys.Fs.read_text(p) catch { _ => fail BadUsage { message: "cannot read the script $p" } }
-    bloodrent.ui.Script.parse(text) catch { bloodrent.ui.BadScript { line } => fail BadUsage { message: "line $line of $p makes no sense" } }
+    torrentile.ui.Script.parse(text) catch { torrentile.ui.BadScript { line } => fail BadUsage { message: "line $line of $p makes no sense" } }
 }
 
-fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 needs { bloodrent.engine.Names, bloodrent.opened.Sys, bloodrent.trash.Bin, bloodrent.window.Sys, bloodrent.ui.Opener, http.Client, ui.WindowHost, ui.desktop.Host, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+fn run(options: Options, home: str, move script: torrentile.ui.Script) -> u8 needs { torrentile.engine.Names, torrentile.opened.Sys, torrentile.trash.Bin, torrentile.window.Sys, torrentile.ui.Opener, http.Client, ui.WindowHost, ui.desktop.Host, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
     // A peer that hangs up must not end the program.
     std.sys.Process.ignore_sigpipe()
-    let wanted = options.dir ?? bloodrent.resume.load_folder(options.state) ?? std.path.join(home, "Downloads")
+    let wanted = options.dir ?? torrentile.resume.load_folder(options.state) ?? std.path.join(home, "Downloads")
     std.sys.Fs.make_dir_all(wanted)?
     let dir = std.sys.Fs.resolve(wanted)?
     let seed = std.bytes.load_u64_le(std.sys.Random.bytes(8)?, 0)
     let play_secret = ""
     for b in std.sys.Random.bytes(16)? { std.text.push_hex_u64(mut play_secret, b.to_u64(), 2) }
-    let session = bloodrent.session.Session.open()?
-    let network = bloodrent.session.Network { dht: options.dht, allow_private: options.private_trackers, play_secret, descriptors: std.os.nofile_soft_limit() }
-    let claim = bloodrent.resume.claim(options.state)
+    let session = torrentile.session.Session.open()?
+    let network = torrentile.session.Network { dht: options.dht, allow_private: options.private_trackers, play_secret, descriptors: std.os.nofile_soft_limit() }
+    let claim = torrentile.resume.claim(options.state)
     if claim.is_taken() {
-        bloodrent.resume.release(move claim)
+        torrentile.resume.release(move claim)
         session.release()
-        std.sys.Stdio.eprintln("bloodrent: already running with the list in ${options.state}")
+        std.sys.Stdio.eprintln("torrentile: already running with the list in ${options.state}")
         // Started from Finder or a browser, there is nobody to read that.
-        if options.window && !options.unattended { bloodrent.opened.explain("bloodrent is already running", "Another copy uses the same list of torrents. Quit that one first, or add the torrent there.") }
+        if options.window && !options.unattended { torrentile.opened.explain("Torrentile is already running", "Another copy uses the same list of torrents. Quit that one first, or add the torrent there.") }
         return 1
     }
     scope {
@@ -159,9 +159,9 @@ fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 need
         session.send(.Quit)
         std.tasks.Task.join_ok(move engine)
         // Everything is saved. The next start needn't wait for the trackers.
-        bloodrent.resume.release(move claim)
+        torrentile.resume.release(move claim)
         // Tell the trackers we left, but don't keep the user waiting for a slow one.
-        let patience = std.sys.Clock.now() + 3 * bloodrent.engine.SECOND
+        let patience = std.sys.Clock.now() + 3 * torrentile.engine.SECOND
         while session.is_working() && std.sys.Clock.now() < patience { std.sys.Clock.sleep(std.time.millis(20)) }
         if session.is_working() { std.sys.Process.exit(0) }
         session.stop_jobs()
@@ -177,20 +177,20 @@ fn absolute(what: str) -> str needs { std.sys.Fs } {
 }
 
 /// A thread that opens files in players. The window can't wait for that.
-fn open_players(session: bloodrent.session.Session) needs { bloodrent.ui.Opener } {
-    while session.next_to_play() is .Some(address) { session.played(bloodrent.ui.open_player(address)) }
+fn open_players(session: torrentile.session.Session) needs { torrentile.ui.Opener } {
+    while session.next_to_play() is .Some(address) { session.played(torrentile.ui.open_player(address)) }
 }
 
 /// Runs the window until the user closes it.
-fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, home: str, move script: bloodrent.ui.Script) needs { bloodrent.opened.Sys, bloodrent.window.Sys, std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
-    bloodrent.opened.listen()
-    let runner = ui.app.Runner.open<ui.app.Main, bloodrent.ui.Msg>()
+fn show_window(session: torrentile.session.Session, state_dir: str, dir: str, home: str, move script: torrentile.ui.Script) needs { torrentile.opened.Sys, torrentile.window.Sys, std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
+    torrentile.opened.listen()
+    let runner = ui.app.Runner.open<ui.app.Main, torrentile.ui.Msg>()
     defer runner.close()
-    let state = bloodrent.ui.State.new(dir)
+    let state = torrentile.ui.State.new(dir)
     state.script = move script
     state.home = home.clone()
     // The first report comes within milliseconds. Without it the window would open with an empty list.
-    let patience = std.sys.Clock.now() + bloodrent.engine.SECOND
+    let patience = std.sys.Clock.now() + torrentile.engine.SECOND
     while std.sys.Clock.now() < patience {
         if session.latest() is .Some(snap) {
             state.receive(snap)
@@ -201,19 +201,19 @@ fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, hom
     state.select_first()
     for c in std.mem.take(mut state.outbox) { session.send(c.clone()) }
     let prepared = false
-    while runner.next(mut state, bloodrent.ui.shell, bloodrent.ui.draw, { mut s, move m, mut cmds =>
+    while runner.next(mut state, torrentile.ui.shell, torrentile.ui.draw, { mut s, move m, mut cmds =>
         let tick = m is .Tick
         let folder = s.download_dir.clone()
-        bloodrent.ui.on(mut s, move m, mut cmds)
+        torrentile.ui.on(mut s, move m, mut cmds)
         if tick {
             // Nothing new: the same again, but its messages were already shown.
-            s.receive(session.latest() ?? bloodrent.view.Snapshot { notices: [], ..std.mem.take(mut s.snap) })
-            let items = bloodrent.opened.take()
-            if !items.is_empty() { bloodrent.ui.on(mut s, .Opened(move items), mut cmds) }
+            s.receive(session.latest() ?? torrentile.view.Snapshot { notices: [], ..std.mem.take(mut s.snap) })
+            let items = torrentile.opened.take()
+            if !items.is_empty() { torrentile.ui.on(mut s, .Opened(move items), mut cmds) }
             s.run_script(mut cmds)
         }
         if s.download_dir != folder {
-            bloodrent.resume.save_folder(state_dir, s.download_dir) catch { e => s.notify("The folder will be forgotten when you quit: ${e.kind.message()}") }
+            torrentile.resume.save_folder(state_dir, s.download_dir) catch { e => s.notify("The folder will be forgotten when you quit: ${e.kind.message()}") }
         }
         for c in std.mem.take(mut s.outbox) { session.send(c.clone()) }
         // After those, since a paused torrent has to go on first.
@@ -221,9 +221,9 @@ fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, hom
     }) {
         // Neither the window nor its clipboard can be reached while it handles a message.
         if !prepared {
-            prepared = runner.with_window(ui.app.MAIN, { mut w => for face in bloodrent.ui.FACES { w.font_features(face, "tnum") } })
+            prepared = runner.with_window(ui.app.MAIN, { mut w => for face in torrentile.ui.FACES { w.font_features(face, "tnum") } })
             if prepared {
-                bloodrent.window.place_buttons()
+                torrentile.window.place_buttons()
                 runner.invalidate(ui.app.MAIN)
             }
         }
@@ -239,7 +239,7 @@ fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, hom
 
 /// Prints progress once a second until every torrent is complete, paused or failed; forever with `--seed`.
 /// With `--play`, forever too, and prints where each file can be played, once.
-fn show_progress(session: bloodrent.session.Session, options: Options) needs { std.sys.Clock, std.sys.Stdio } {
+fn show_progress(session: torrentile.session.Session, options: Options) needs { std.sys.Clock, std.sys.Stdio } {
     let seen = false
     let told: Vec<u64> = []
     while true {
@@ -258,7 +258,7 @@ fn show_progress(session: bloodrent.session.Session, options: Options) needs { s
         }
         let busy = false
         for t in snap.torrents {
-            say("${t.name}: ${t.status} ${bloodrent.text.percent(t.done, t.size)} of ${bloodrent.text.size(t.size)}, down ${bloodrent.text.speed(t.down)}, up ${bloodrent.text.speed(t.up)}, ${t.peers} peers${if t.error.is_empty() { "" } else { ", ${t.error}" }}")
+            say("${t.name}: ${t.status} ${torrentile.text.percent(t.done, t.size)} of ${torrentile.text.size(t.size)}, down ${torrentile.text.speed(t.down)}, up ${torrentile.text.speed(t.up)}, ${t.peers} peers${if t.error.is_empty() { "" } else { ", ${t.error}" }}")
             if t.status == .Checking || t.status == .FetchingInfo || t.status == .Downloading { busy = true }
         }
         if seen && !busy && !options.seed && !options.play { return }

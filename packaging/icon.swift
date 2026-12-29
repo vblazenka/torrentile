@@ -1,4 +1,4 @@
-// Draws bloodrent's icon at 1024x1024: a drop with a download arrow on a dark rounded tile.
+// Draws Torrentile's icon at 1024x1024: a drop with a download arrow on a dark rounded tile.
 import AppKit
 let size = 1024.0
 let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1024, pixelsHigh: 1024, bitsPerSample: 8, samplesPerPixel: 4,

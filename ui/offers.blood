@@ -1,5 +1,5 @@
 /// Links that a browser hands us, and the question whether to add them.
-namespace bloodrent.ui
+namespace torrentile.ui
 
 /// More links than this don't wait for an answer.
 const MAX_OFFERS: u64 = 20
@@ -13,13 +13,13 @@ const PAUSE: u64 = 3
 /// A magnet link that someone, maybe a web page on its own, wants added.
 pub struct Offer {
     pub link: str
-    pub hash: bloodrent.meta.InfoHash
+    pub hash: torrentile.meta.InfoHash
     pub name: str
 }
 
 /// Takes what other programs asked us to open. Whoever opens a file in Finder means it, so files are
 /// added directly.
-fn State.opened(mut s: State, items: Vec<bloodrent.opened.Item>) {
+fn State.opened(mut s: State, items: Vec<torrentile.opened.Item>) {
     let refused = false
     for item in items {
         match item {
@@ -27,7 +27,7 @@ fn State.opened(mut s: State, items: Vec<bloodrent.opened.Item>) {
             .Refused => { refused = true }
             .Link(text) => {
                 let link = if std.text.ascii_lower_str(text).starts_with("magnet:?") { "magnet:?${text[8..]}" } else { text.clone() }
-                let source = bloodrent.meta.parse_magnet(link) catch { e => {
+                let source = torrentile.meta.parse_magnet(link) catch { e => {
                     s.notify("A link could not be used: ${e.message()}")
                     continue
                 } }
@@ -37,7 +37,7 @@ fn State.opened(mut s: State, items: Vec<bloodrent.opened.Item>) {
                     refused = true
                     continue
                 }
-                let name = bloodrent.text.printable(source.name, 200).trim().clone()
+                let name = torrentile.text.printable(source.name, 200).trim().clone()
                 if name.is_empty() { name = "Without a name: ${hash.hex()}" }
                 s.later.push(Offer { link: move link, hash, name: move name })
             }
@@ -80,7 +80,7 @@ fn offers_dialog(mut v: ui.View<Msg>, s: State) {
             for i in 0..n { v.row_ix(i, ui.Box {}) { mut v => line(mut v, "name", s.offers[i].name, .Strong, INK) } }
         }
         blank(mut v, "over-folder", 1.0, 16.0)
-        line(mut v, "folder", "Goes to ${bloodrent.text.shorten(s.short_path(s.download_dir), FOLDER_CHARS)}", .Caption, MUTED)
+        line(mut v, "folder", "Goes to ${torrentile.text.shorten(s.short_path(s.download_dir), FOLDER_CHARS)}", .Caption, MUTED)
         blank(mut v, "over-buttons", 1.0, 20.0)
         // Return only works on a focused button: a page could choose the moment when it is pressed.
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>

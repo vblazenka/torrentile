@@ -1,9 +1,9 @@
 /// What the window shows.
-namespace bloodrent.engine
+namespace torrentile.engine
 
 /// The current state of everything. Takes the pending `notices`.
-pub fn Engine.snapshot(mut e: Engine) -> bloodrent.view.Snapshot needs { std.sys.Clock } {
-    let torrents: Vec<bloodrent.view.Torrent> = []
+pub fn Engine.snapshot(mut e: Engine) -> torrentile.view.Snapshot needs { std.sys.Clock } {
+    let torrents: Vec<torrentile.view.Torrent> = []
     let down: u64 = 0
     let up: u64 = 0
     for t in 0..e.torrents.len() {
@@ -12,14 +12,14 @@ pub fn Engine.snapshot(mut e: Engine) -> bloodrent.view.Snapshot needs { std.sys
         up += row.up
         torrents.push(move row)
     }
-    let detail: Option<bloodrent.view.Detail> = if e.selected is .Some(id) && e.find(id) is .Some(t) { .Some(e.detail(t)) } else { .None }
-    bloodrent.view.Snapshot {
+    let detail: Option<torrentile.view.Detail> = if e.selected is .Some(id) && e.find(id) is .Some(t) { .Some(e.detail(t)) } else { .None }
+    torrentile.view.Snapshot {
         torrents: move torrents, detail: move detail, down, up, port: e.port, dht_nodes: e.dht.node_count()
         notices: std.mem.take(mut e.notices)
     }
 }
 
-pub fn Torrent.status(t: Torrent) -> bloodrent.view.Status {
+pub fn Torrent.status(t: Torrent) -> torrentile.view.Status {
     if !t.error.is_empty() { return .Failed }
     if t.is_checking() { return .Checking }
     if t.paused { return .Paused }
@@ -27,7 +27,7 @@ pub fn Torrent.status(t: Torrent) -> bloodrent.view.Status {
     if t.picker.is_finished() { .Seeding } else { .Downloading }
 }
 
-fn Engine.row(e: Engine, t: u64) -> bloodrent.view.Torrent {
+fn Engine.row(e: Engine, t: u64) -> torrentile.view.Torrent {
     let x = e.torrents[t]
     let peers: u64 = 0
     let seeds: u64 = 0
@@ -44,9 +44,9 @@ fn Engine.row(e: Engine, t: u64) -> bloodrent.view.Torrent {
         .None => verified
     }
     let left = size - verified - std.num.min(partial, size - verified)
-    bloodrent.view.Torrent {
+    torrentile.view.Torrent {
         id: x.id
-        name: bloodrent.text.printable(x.source.name, 300)
+        name: torrentile.text.printable(x.source.name, 300)
         status: x.status()
         error: x.error.clone()
         size
@@ -61,24 +61,24 @@ fn Engine.row(e: Engine, t: u64) -> bloodrent.view.Torrent {
     }
 }
 
-fn Engine.detail(e: Engine, t: u64) -> bloodrent.view.Detail needs { std.sys.Clock } {
+fn Engine.detail(e: Engine, t: u64) -> torrentile.view.Detail needs { std.sys.Clock } {
     let x = e.torrents[t]
-    let files: Vec<bloodrent.view.File> = []
+    let files: Vec<torrentile.view.File> = []
     for i in 0..x.info.files.len() {
         let f = x.info.files[i]
         if f.pad { continue }
         let place = x.store.place(i)
-        files.push(bloodrent.view.File {
-            index: i, chosen: place.is_chosen(), path: bloodrent.text.printable(f.path, 500), size: f.len
+        files.push(torrentile.view.File {
+            index: i, chosen: place.is_chosen(), path: torrentile.text.printable(f.path, 500), size: f.len
             // What is in the side file is not in the user's folder.
             done: if place == .Aside || place == .Due { 0 } else { x.done_between(f.offset, f.offset + f.len) }
             address: e.play_address(t, i)
         })
     }
-    let peers: Vec<bloodrent.view.Peer> = []
+    let peers: Vec<torrentile.view.Peer> = []
     for p in e.peers {
         if p.torrent != x.id || p.dead || p.phase != .Ready { continue }
-        peers.push(bloodrent.view.Peer {
+        peers.push(torrentile.view.Peer {
             address: if p.addr is .Some(a) { a.ip().text() } else { "Incoming" }
             client: p.client.clone()
             permille: if p.has.len() > 0 { p.has.count() * 1000 / p.has.len() } else { 0 }
@@ -86,10 +86,10 @@ fn Engine.detail(e: Engine, t: u64) -> bloodrent.view.Detail needs { std.sys.Clo
             up: p.up.per_second()
         })
     }
-    let trackers: Vec<bloodrent.view.Tracker> = []
+    let trackers: Vec<torrentile.view.Tracker> = []
     for k in x.trackers {
-        trackers.push(bloodrent.view.Tracker {
-            url: bloodrent.text.printable(k.url, 300), status: k.status.clone(), seeds: k.seeds, leechers: k.leechers
+        trackers.push(torrentile.view.Tracker {
+            url: torrentile.text.printable(k.url, 300), status: k.status.clone(), seeds: k.seeds, leechers: k.leechers
             next: if !k.busy && k.next > e.now { .Some((k.next - e.now) / SECOND) } else { .None }
             // While it stops or tries again, `status` says that.
             failed: k.fails > 0 && !k.busy && k.next > 0
@@ -98,9 +98,9 @@ fn Engine.detail(e: Engine, t: u64) -> bloodrent.view.Detail needs { std.sys.Clo
     if e.dht_socket is .Some(_) {
         let nodes = e.dht.node_count()
         let status = if x.info.private_only { "Off: this torrent is private" } else if !x.searching { "Stopped" } else if nodes == 0 { "Connecting…" } else { "Working, $nodes nodes" }
-        trackers.push(bloodrent.view.Tracker { url: "Distributed hash table (DHT)", status })
+        trackers.push(torrentile.view.Tracker { url: "Distributed hash table (DHT)", status })
     }
-    bloodrent.view.Detail {
+    torrentile.view.Detail {
         id: x.id, hash: x.source.hash.hex(), dir: x.dir.clone(), added: moment_of(x.added)
         piece_len: if x.known { x.info.piece_len } else { 0 }
         pieces: x.info.piece_count(), pieces_done: x.picker.have.count()
@@ -139,22 +139,22 @@ fn moment_of(added: u64) -> str needs { std.sys.Clock } {
     if added == 0 { return "" }
     let then = std.time.Timestamp { ns: std.num.min(added, std.i64.MAX.to_u64()).to_i64() }
     let now = std.sys.Clock.wall()
-    try { bloodrent.text.moment(std.time.local(then)?, std.time.local(now)?) } catch { std.sys.IoError { .. } => bloodrent.text.moment(std.time.utc(then), std.time.utc(now)) }
+    try { torrentile.text.moment(std.time.local(then)?, std.time.local(now)?) } catch { std.sys.IoError { .. } => torrentile.text.moment(std.time.utc(then), std.time.utc(now)) }
 }
 
 /// What is on disk and what is arriving, in equal shares. When there are fewer pieces than squares, a piece
 /// covers several.
-fn Torrent.map(t: Torrent) -> Vec<bloodrent.view.Cell> {
+fn Torrent.map(t: Torrent) -> Vec<torrentile.view.Cell> {
     let pieces = t.info.piece_count()
     if pieces == 0 { return [] }
-    let cells = bloodrent.view.MAP_CELLS
-    let out: Vec<bloodrent.view.Cell> = []
+    let cells = torrentile.view.MAP_CELLS
+    let out: Vec<torrentile.view.Cell> = []
     for c in 0..cells {
         let from = c * pieces / cells
         let to = std.num.max((c + 1) * pieces / cells, from + 1)
         let have: u64 = 0
         for p in from..to { if t.picker.have.has(p) { have += 1 } }
-        out.push(bloodrent.view.Cell { have: (have * 255 / (to - from)).to_u8() })
+        out.push(torrentile.view.Cell { have: (have * 255 / (to - from)).to_u8() })
     }
     if !t.can_transfer() { return out }
     for p in t.picker.arriving() {

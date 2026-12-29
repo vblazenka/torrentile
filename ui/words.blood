@@ -1,21 +1,21 @@
 /// What the window says about a torrent.
-namespace bloodrent.ui
+namespace torrentile.ui
 
 fn count(n: u64, noun: str) -> str { if n == 1 { "1 $noun" } else { "$n ${noun}s" } }
 
 /// `880 MB of 1.39 GB`, or only the size when everything is there.
-fn bloodrent.view.Torrent.amount(t: bloodrent.view.Torrent) -> str {
-    let size = bloodrent.text.size(t.size)
-    if t.done >= t.size { size } else { "${bloodrent.text.size(t.done)} of $size" }
+fn torrentile.view.Torrent.amount(t: torrentile.view.Torrent) -> str {
+    let size = torrentile.text.size(t.size)
+    if t.done >= t.size { size } else { "${torrentile.text.size(t.done)} of $size" }
 }
 
 /// The line under its name in the list.
-fn bloodrent.view.Torrent.row_text(t: bloodrent.view.Torrent) -> str {
+fn torrentile.view.Torrent.row_text(t: torrentile.view.Torrent) -> str {
     match t.status {
         .Checking => "Checking the files on disk"
         .FetchingInfo => if t.peers == 0 { "Looking for peers" } else { "Getting the file list from ${count(t.peers, "peer")}" }
         .Downloading => {
-            let rest = if t.eta is .Some(left) { "${bloodrent.text.duration(left)} left" } else if t.peers == 0 { "Looking for peers" } else { count(t.peers, "peer") }
+            let rest = if t.eta is .Some(left) { "${torrentile.text.duration(left)} left" } else if t.peers == 0 { "Looking for peers" } else { count(t.peers, "peer") }
             "${t.amount()} · $rest"
         }
         .Seeding => {
@@ -29,18 +29,18 @@ fn bloodrent.view.Torrent.row_text(t: bloodrent.view.Torrent) -> str {
 }
 
 /// The line under its name above the details, where the amount has a place of its own.
-fn bloodrent.view.Torrent.status_text(t: bloodrent.view.Torrent) -> str {
+fn torrentile.view.Torrent.status_text(t: torrentile.view.Torrent) -> str {
     match t.status {
         .Downloading => {
             if t.peers == 0 { return "Looking for peers" }
             if t.down == 0 { return "Waiting for ${count(t.peers, "peer")}" }
-            let left = if t.eta is .Some(s) { " · ${bloodrent.text.duration(s)} left" } else { "" }
-            "Downloading at ${bloodrent.text.speed(t.down)}$left"
+            let left = if t.eta is .Some(s) { " · ${torrentile.text.duration(s)} left" } else { "" }
+            "Downloading at ${torrentile.text.speed(t.down)}$left"
         }
         .Seeding => {
             if t.size == 0 { return t.row_text() }
             if t.peers == 0 { return "Seeding, nobody is connected" }
-            if t.up == 0 { "Seeding, ${count(t.peers, "peer")} connected" } else { "Seeding at ${bloodrent.text.speed(t.up)} to ${count(t.peers, "peer")}" }
+            if t.up == 0 { "Seeding, ${count(t.peers, "peer")} connected" } else { "Seeding at ${torrentile.text.speed(t.up)} to ${count(t.peers, "peer")}" }
         }
         .Paused => "Paused"
         _ => t.row_text()
@@ -48,23 +48,23 @@ fn bloodrent.view.Torrent.status_text(t: bloodrent.view.Torrent) -> str {
 }
 
 /// `63.3%`, or nothing while the size isn't known.
-fn bloodrent.view.Torrent.percent_text(t: bloodrent.view.Torrent) -> str { if t.size == 0 { "" } else { bloodrent.text.percent(t.done, t.size) } }
+fn torrentile.view.Torrent.percent_text(t: torrentile.view.Torrent) -> str { if t.size == 0 { "" } else { torrentile.text.percent(t.done, t.size) } }
 
-fn bloodrent.view.Torrent.part(t: bloodrent.view.Torrent) -> f32 { if t.size == 0 { 0.0 } else { ui.clamp01((t.done.to_f64() / t.size.to_f64()).to_f32()) } }
+fn torrentile.view.Torrent.part(t: torrentile.view.Torrent) -> f32 { if t.size == 0 { 0.0 } else { ui.clamp01((t.done.to_f64() / t.size.to_f64()).to_f32()) } }
 
 /// Pressing the round button makes it go on.
-fn bloodrent.view.Torrent.is_stopped(t: bloodrent.view.Torrent) -> bool { t.status == .Paused || t.status == .Failed }
+fn torrentile.view.Torrent.is_stopped(t: torrentile.view.Torrent) -> bool { t.status == .Paused || t.status == .Failed }
 
 /// The speed that matters for what it does, and its colour. Nothing for a torrent that rests.
-fn bloodrent.view.Torrent.speed_text(t: bloodrent.view.Torrent) -> (str, u32) {
+fn torrentile.view.Torrent.speed_text(t: torrentile.view.Torrent) -> (str, u32) {
     match t.status {
-        .Downloading => ("↓ ${bloodrent.text.speed(t.down)}", if t.down == 0 { MUTED } else { ACCENT })
-        .Seeding => if t.size == 0 { ("", MUTED) } else { ("↑ ${bloodrent.text.speed(t.up)}", if t.up == 0 { MUTED } else { SEEDING }) }
+        .Downloading => ("↓ ${torrentile.text.speed(t.down)}", if t.down == 0 { MUTED } else { ACCENT })
+        .Seeding => if t.size == 0 { ("", MUTED) } else { ("↑ ${torrentile.text.speed(t.up)}", if t.up == 0 { MUTED } else { SEEDING }) }
         _ => ("", MUTED)
     }
 }
 
-fn bloodrent.view.Torrent.ring_ink(t: bloodrent.view.Torrent) -> u32 {
+fn torrentile.view.Torrent.ring_ink(t: torrentile.view.Torrent) -> u32 {
     match t.status {
         .Downloading => ACCENT
         .Seeding => SEEDING
@@ -74,7 +74,7 @@ fn bloodrent.view.Torrent.ring_ink(t: bloodrent.view.Torrent) -> u32 {
 }
 
 /// `2.41`: bytes given for each byte taken. Empty before anything was downloaded.
-fn bloodrent.view.Torrent.ratio(t: bloodrent.view.Torrent) -> str {
+fn torrentile.view.Torrent.ratio(t: torrentile.view.Torrent) -> str {
     if t.downloaded == 0 { return "" }
     let hundredths = (t.uploaded.to_f64() * 100.0 / t.downloaded.to_f64()).to_u64()
     let cents = hundredths % 100
@@ -90,7 +90,7 @@ fn State.short_path(s: State, path: str) -> str {
 /// Where new torrents go: the whole path if it is short, such as `~/Downloads`, else only its last folder.
 fn State.folder_name(s: State, compact: bool) -> str {
     let path = s.short_path(s.download_dir)
-    if !compact && bloodrent.text.shorten(path, 14) == path { path } else { std.path.file_name(s.download_dir) ?? path }
+    if !compact && torrentile.text.shorten(path, 14) == path { path } else { std.path.file_name(s.download_dir) ?? path }
 }
 
 fn State.network_text(s: State) -> str {
@@ -99,7 +99,7 @@ fn State.network_text(s: State) -> str {
 }
 
 /// What happens to a torrent and its files when it is removed, before the user says yes.
-fn removal_text(t: bloodrent.view.Torrent, trash: bool) -> str {
+fn removal_text(t: torrentile.view.Torrent, trash: bool) -> str {
     let stop = match t.status {
         .Downloading | .FetchingInfo => "It will stop downloading and leave your list."
         .Seeding => "It will stop seeding and leave your list."
@@ -109,7 +109,7 @@ fn removal_text(t: bloodrent.view.Torrent, trash: bool) -> str {
     // While files are checked, `done` counts what was looked at.
     if t.status == .Checking || t.done == 0 { return if trash { "$stop What is on disk goes to the Trash." } else { "$stop What is on disk stays there." } }
     // A line must not end between a number and its unit.
-    let there = bloodrent.text.size(t.done).replace(" ", "\u{a0}")
+    let there = torrentile.text.size(t.done).replace(" ", "\u{a0}")
     if t.done < t.size { there.push(" already") }
     if trash { return "$stop The $there on disk goes to the Trash." }
     let folder = (try std.path.parent(t.path)).ok() ?? ""

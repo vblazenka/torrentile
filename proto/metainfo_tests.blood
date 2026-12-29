@@ -1,11 +1,11 @@
-namespace bloodrent.meta
+namespace torrentile.meta
 
 /// An `info` dictionary whose files are `files` in raw bencode, with `pieces` zeroed hashes.
 priv fn info_with(files: str, pieces: u64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     out.push_str("d$files")
     out.push_str("4:name5:album12:piece lengthi16384e6:pieces")
-    bloodrent.bencode.push_bytes(mut out, Vec.filled<u8>(pieces * 20, 0))
+    torrentile.bencode.push_bytes(mut out, Vec.filled<u8>(pieces * 20, 0))
     out.push_byte('e')
     out
 }

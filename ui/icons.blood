@@ -1,5 +1,5 @@
 /// Everything the window draws with strokes: icons, the box to tick, rings and the piece map.
-namespace bloodrent.ui
+namespace torrentile.ui
 
 /// Drawn on a grid of 16 by 16, with round ends.
 @derive(Copy, Eq)
@@ -88,12 +88,12 @@ priv const MAP_COLS: u64 = 30
 
 /// The whole torrent from left to right and down, in squares: here, missing, and white where something is
 /// arriving. A square of which only a part is here is darker.
-fn piece_map(mut v: ui.View<Msg>, map: Vec<bloodrent.view.Cell>) {
+fn piece_map(mut v: ui.View<Msg>, map: Vec<torrentile.view.Cell>) {
     v.canvas_static("map", ui.Size { w: MAP_W, h: MAP_H }) { mut c =>
-        for i in 0..bloodrent.view.MAP_CELLS {
+        for i in 0..torrentile.view.MAP_CELLS {
             let x = (i % MAP_COLS).to_f32() * 12.0
             let y = (i / MAP_COLS).to_f32() * 12.0 + 4.5
-            let cell = if i < map.len() { map[i] } else { bloodrent.view.Cell { have: 0 } }
+            let cell = if i < map.len() { map[i] } else { torrentile.view.Cell { have: 0 } }
             let ink = if cell.arriving { color(INK) } else if cell.have == 0 { color(RULE) } else { mix(RULE, ACCENT, 0.25 + 0.75 * cell.have.to_f32() / 255.0) }
             c.line(pt(x, y), pt(x + 9.0, y), ui.canvas.StrokeStyle { width: 9.0, ink })
         }

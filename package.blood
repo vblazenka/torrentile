@@ -1,7 +1,7 @@
 Package {
-    name: "bloodrent"
+    name: "torrentile"
     version: "0.1.0"
-    entry: "bloodrent.main"
+    entry: "torrentile.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
@@ -11,7 +11,7 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["bloodrent_opened_*", "bloodrent_trash_*", "bloodrent_window_*"]
+        symbols: ["torrentile_opened_*", "torrentile_trash_*", "torrentile_window_*"]
         macos: Link {
             c_sources: ["mac/opened.m", "mac/trash.m", "mac/window.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]

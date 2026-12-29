@@ -1,6 +1,6 @@
 /// What the window and the engine tell each other. They run on different threads and share nothing
 /// else.
-namespace bloodrent.view
+namespace torrentile.view
 
 @derive(Copy, Eq, Show)
 pub enum Status {

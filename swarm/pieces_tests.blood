@@ -1,9 +1,9 @@
-namespace bloodrent.pieces
+namespace torrentile.pieces
 
 /// A picker for `n` pieces of `blocks` blocks each, the last piece 100 bytes short.
 priv fn picker(n: u64, blocks: u64) -> Picker {
-    let piece_len = blocks * bloodrent.wire.BLOCK_LEN
-    Picker.new(bloodrent.meta.Info {
+    let piece_len = blocks * torrentile.wire.BLOCK_LEN
+    Picker.new(torrentile.meta.Info {
         name: "t", piece_len, hashes: Vec.filled<u8>(n * 20, 0), files: [], total: n * piece_len - 100, private_only: false
     }, 1)
 }
@@ -31,7 +31,7 @@ test "a started piece is finished before the next one, and the rarest goes first
     let common = all(4)
     common.clear(2)
     p.peer_joined(common)
-    let out: Vec<bloodrent.wire.Block> = []
+    let out: Vec<torrentile.wire.Block> = []
     p.pick(all(4), 1, [], mut out)
     p.pick(all(4), 1, [], mut out)
     assert out.len() == 2
@@ -43,7 +43,7 @@ test "only pieces the peer has are picked, and the last block is short" {
     let p = picker(3, 2)
     let has = Bitfield.new(3)
     let _ = has.set(2)
-    let out: Vec<bloodrent.wire.Block> = []
+    let out: Vec<torrentile.wire.Block> = []
     p.pick(has, 10, [], mut out)
     assert out.len() == 2
     assert out[1].piece == 2 && out[1].len == 16284
@@ -51,7 +51,7 @@ test "only pieces the peer has are picked, and the last block is short" {
 
 test "blocks complete a piece, and repeats and wrong sizes are unwanted" {
     let p = picker(2, 2)
-    let out: Vec<bloodrent.wire.Block> = []
+    let out: Vec<torrentile.wire.Block> = []
     let has = Bitfield.new(2)
     let _ = has.set(0)
     p.pick(has, 2, [], mut out)
@@ -68,25 +68,25 @@ test "blocks complete a piece, and repeats and wrong sizes are unwanted" {
 
 test "a released block is handed to the next peer" {
     let p = picker(1, 2)
-    let first: Vec<bloodrent.wire.Block> = []
+    let first: Vec<torrentile.wire.Block> = []
     p.pick(all(1), 2, [], mut first)
     let data = Vec.filled<u8>(16384, 0)
     let _ = p.receive(first[0], data, 1)
     p.release(first[1])
-    let again: Vec<bloodrent.wire.Block> = []
+    let again: Vec<torrentile.wire.Block> = []
     p.pick(all(1), 2, [], mut again)
     assert again.len() == 1 && again[0] == first[1]
 }
 
 test "in the endgame a block is asked for twice, but never twice from one peer" {
     let p = picker(1, 2)
-    let slow: Vec<bloodrent.wire.Block> = []
+    let slow: Vec<torrentile.wire.Block> = []
     p.pick(all(1), 2, [], mut slow)
     assert p.is_endgame()
-    let same: Vec<bloodrent.wire.Block> = []
+    let same: Vec<torrentile.wire.Block> = []
     p.pick(all(1), 2, slow, mut same)
     assert same.is_empty()
-    let other: Vec<bloodrent.wire.Block> = []
+    let other: Vec<torrentile.wire.Block> = []
     p.pick(all(1), 5, [], mut other)
     assert other.len() == 2
 }
@@ -111,7 +111,7 @@ test "a peer that starts one piece after the other doesn't fill the memory" {
     p.max_held = 4 * 65536
     let data = Vec.filled<u8>(16384, 0)
     for i in 0..20u64 {
-        let out: Vec<bloodrent.wire.Block> = []
+        let out: Vec<torrentile.wire.Block> = []
         p.pick(only(20, i), 16, [], mut out)
         assert p.receive(out[0], data, 1) is .Stored
         for b in out { p.release(b) }
@@ -119,11 +119,11 @@ test "a peer that starts one piece after the other doesn't fill the memory" {
     }
     // Pieces that someone is working on are never given up.
     for i in 0..4u64 {
-        let out: Vec<bloodrent.wire.Block> = []
+        let out: Vec<torrentile.wire.Block> = []
         p.pick(only(20, i), 16, [], mut out)
         assert out.len() == 4
     }
-    let more: Vec<bloodrent.wire.Block> = []
+    let more: Vec<torrentile.wire.Block> = []
     p.pick(only(20, 9), 16, [], mut more)
     assert more.is_empty() && p.partials.len() == 4
 }
@@ -131,14 +131,14 @@ test "a peer that starts one piece after the other doesn't fill the memory" {
 test "a suspect gets a piece to itself, which others leave alone until it stops" {
     let p = picker(1, 2)
     let data = Vec.filled<u8>(16384, 0)
-    let shared: Vec<bloodrent.wire.Block> = []
+    let shared: Vec<torrentile.wire.Block> = []
     p.pick(all(1), 1, [], mut shared)
     let _ = p.receive(shared[0], data, 1)
     // The only piece has data from someone else, so the suspect starts it again.
-    let out: Vec<bloodrent.wire.Block> = []
+    let out: Vec<torrentile.wire.Block> = []
     p.pick_alone(all(1), 8, 7, mut out)
     assert out.len() == 2 && p.is_alone(0, 7) && !p.is_alone(0, 1)
-    let others: Vec<bloodrent.wire.Block> = []
+    let others: Vec<torrentile.wire.Block> = []
     p.pick(all(1), 8, [], mut others)
     p.pick_alone(all(1), 8, 8, mut others)
     assert others.is_empty()
@@ -153,7 +153,7 @@ test "only wanted pieces are fetched, and the end comes when those are here" {
     let p = picker(10, 1)
     let wanted = Bitfield.new(10)
     for i in [2u64, 9] { let _ = wanted.set(i) }
-    let first: Vec<bloodrent.wire.Block> = []
+    let first: Vec<torrentile.wire.Block> = []
     p.pick(only(10, 5), 1, [], mut first)
     assert first.len() == 1 && p.partials.len() == 1
     p.set_wanted(wanted)
@@ -161,13 +161,13 @@ test "only wanted pieces are fetched, and the end comes when those are here" {
     // What was on its way for a piece that nobody wants any more.
     assert p.receive(first[0], Vec.filled<u8>(16384, 0), 1) is .Unwanted
     assert !p.wants_from(only(10, 5)) && p.wants_from(only(10, 9))
-    let out: Vec<bloodrent.wire.Block> = []
+    let out: Vec<torrentile.wire.Block> = []
     p.pick(all(10), 8, [], mut out)
     assert out.len() == 2 && p.is_endgame()
     for b in out { assert p.receive(b, Vec.filled<u8>(b.len.to_u64(), 0), 1) is .Complete(_) }
     for i in [2u64, 9] { let _ = p.have.set(i) }
     assert p.is_finished() && !p.wants_from(all(10)) && p.left() == 8 * 16384
-    let none: Vec<bloodrent.wire.Block> = []
+    let none: Vec<torrentile.wire.Block> = []
     p.pick(all(10), 8, [], mut none)
     p.pick_alone(all(10), 8, 7, mut none)
     assert none.is_empty()
@@ -183,7 +183,7 @@ test "a full bitfield has no stray bits" {
 }
 
 /// The pieces of `out`, each named once, in the order they come.
-fn order_of(out: Vec<bloodrent.wire.Block>) -> Vec<u64> {
+fn order_of(out: Vec<torrentile.wire.Block>) -> Vec<u64> {
     let pieces: Vec<u64> = []
     for b in out {
         if !pieces.contains(b.piece.to_u64()) { pieces.push(b.piece.to_u64()) }
@@ -198,15 +198,15 @@ test "what a player needs comes first and in order, then the rarest again" {
     for i in 0..40u64 { if i != 3 { p.peer_got(i) } }
     let _ = p.have.set(30)
     p.urgent = [Stretch { from: 29, to: 32 }, Stretch { from: 0, to: 1 }, Stretch { from: 29, to: 34 }]
-    let out: Vec<bloodrent.wire.Block> = []
+    let out: Vec<torrentile.wire.Block> = []
     p.pick(all(40), 12, [], mut out)
     assert order_of(out) == [29, 31, 0, 32, 33, 3]
     // Another peer goes on where the first one was given enough.
     p.urgent = [Stretch { from: 20, to: 30 }]
-    let next: Vec<bloodrent.wire.Block> = []
+    let next: Vec<torrentile.wire.Block> = []
     p.pick(all(40), 3, [], mut next)
     assert order_of(next) == [20, 21] && next.len() == 3
-    let other: Vec<bloodrent.wire.Block> = []
+    let other: Vec<torrentile.wire.Block> = []
     p.pick(all(40), 3, [], mut other)
     assert order_of(other) == [21, 22]
     // Nor is anything asked for that the user left out.
@@ -214,12 +214,12 @@ test "what a player needs comes first and in order, then the rarest again" {
     wanted.clear(35)
     p.set_wanted(wanted)
     p.urgent = [Stretch { from: 35, to: 37 }]
-    let some: Vec<bloodrent.wire.Block> = []
+    let some: Vec<torrentile.wire.Block> = []
     p.pick(all(40), 2, [], mut some)
     assert order_of(some) == [36]
     // A stretch past the end asks for nothing.
     p.urgent = [Stretch { from: 39, to: 90 }]
-    let last: Vec<bloodrent.wire.Block> = []
+    let last: Vec<torrentile.wire.Block> = []
     p.pick(all(40), 2, [], mut last)
     assert order_of(last) == [39]
 }
@@ -227,32 +227,32 @@ test "what a player needs comes first and in order, then the rarest again" {
 test "a piece that keeps the player waiting is asked for from everyone, other pieces are not" {
     let p = picker(20, 2)
     p.urgent = [Stretch { from: 5, to: 7 }]
-    let slow: Vec<bloodrent.wire.Block> = []
+    let slow: Vec<torrentile.wire.Block> = []
     p.pick(all(20), 4, [], mut slow)
-    let fast: Vec<bloodrent.wire.Block> = []
+    let fast: Vec<torrentile.wire.Block> = []
     p.pick(all(20), 2, [], mut fast)
     assert !order_of(fast).contains(5) && !order_of(fast).contains(6)
     p.urgent = [Stretch { from: 5, to: 7, late: true }]
-    let again: Vec<bloodrent.wire.Block> = []
+    let again: Vec<torrentile.wire.Block> = []
     p.pick(all(20), 4, fast, mut again)
     assert again[0] == slow[0] && again[1] == slow[1] && !order_of(again).contains(6)
     // Not from the one who was asked already.
-    let same: Vec<bloodrent.wire.Block> = []
+    let same: Vec<torrentile.wire.Block> = []
     p.pick(all(20), 2, slow, mut same)
     assert !order_of(same).contains(5)
 }
 
 test "a player's hurry respects suspects and the memory limit" {
     let p = picker(20, 4)
-    let alone: Vec<bloodrent.wire.Block> = []
+    let alone: Vec<torrentile.wire.Block> = []
     p.pick_alone(only(20, 8), 2, 7, mut alone)
     p.urgent = [Stretch { from: 8, to: 10, late: true }]
-    let out: Vec<bloodrent.wire.Block> = []
+    let out: Vec<torrentile.wire.Block> = []
     p.pick(all(20), 4, [], mut out)
     assert order_of(out) == [9] && p.is_alone(8, 7)
     p.max_held = 2 * 65536
     p.urgent = [Stretch { from: 0, to: 20 }]
-    let more: Vec<bloodrent.wire.Block> = []
+    let more: Vec<torrentile.wire.Block> = []
     p.pick(all(20), 40, [], mut more)
     assert p.partials.len() == 2 && more.is_empty()
 }
