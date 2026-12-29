@@ -2,7 +2,7 @@ namespace bloodrent.ui
 
 const HASH: str = "a9993e364706816aba3e25717850c26c9cd0d89d"
 
-fn link(n: u64, name: str) -> bloodrent.opened.Item { .Link(address(n, name)) }
+fn offered(n: u64, name: str) -> bloodrent.opened.Item { .Link(address(n, name)) }
 
 fn address(n: u64, name: str) -> str {
     let hash = "$n"
@@ -36,13 +36,13 @@ fn answer_button(key: str) -> ui.Id { question().child("center").child("panel").
 
 test "files from Finder are added at once, links only after a yes" {
     let s = State.new("/dl")
-    s.open([.File("/a.torrent"), link(1, "one"), .File("/b.torrent"), link(2, "two")])
+    s.open([.File("/a.torrent"), offered(1, "one"), .File("/b.torrent"), offered(2, "two")])
     assert added(mut s) == ["/a.torrent", "/b.torrent"]
     assert s.offers.len() == 2 && s.offers[0].name == "one"
     s.wait(1)
     s.answer(true)
     assert added(mut s).len() == 2 && s.offers.is_empty()
-    s.open([link(3, "three")])
+    s.open([offered(3, "three")])
     s.wait(PAUSE)
     s.answer(false)
     assert added(mut s).is_empty() && s.offers.is_empty()
@@ -50,8 +50,8 @@ test "files from Finder are added at once, links only after a yes" {
 
 test "a link that comes while the question is open is not part of the answer" {
     let s = State.new("/dl")
-    s.open([link(1, "seen")])
-    s.open([link(2, "unseen"), link(1, "other name")])
+    s.open([offered(1, "seen")])
+    s.open([offered(2, "unseen"), offered(1, "other name")])
     s.wait(1)
     assert s.offers.len() == 1
     s.answer(true)
@@ -64,8 +64,8 @@ test "a second click or Return never answers the next question" {
         for yes in [true, false] {
             let s = sample()
             let r = Rig.open(s)
-            s.open([link(1, "wanted")])
-            s.open([link(2, "never-seen")])
+            s.open([offered(1, "wanted")])
+            s.open([offered(2, "never-seen")])
             r.show(s)
             let button = answer_button(if yes { "add" } else { "cancel" })
             // A page can also time its link so that the question opens under a click.
@@ -94,7 +94,7 @@ test "a second click or Return never answers the next question" {
 
 test "every torrent of a question is named, and a page that sends links without end gets nowhere" {
     let s = State.new("/dl")
-    for i in 0..200u64 { s.open([link(i, "n$i"), link(i, "again")]) }
+    for i in 0..200u64 { s.open([offered(i, "n$i"), offered(i, "again")]) }
     let sizes: Vec<u64> = []
     while !s.offers.is_empty() {
         s.wait(PAUSE)
@@ -127,14 +127,14 @@ test "the question about links is answered with its buttons, never with Return" 
     provide { ui.desktop.Host.Memory } {
         let s = sample()
         let r = Rig.open(s)
-        s.open([link(1, "one")])
+        s.open([offered(1, "one")])
         s.wait(1)
         r.show(s)
         for key in [ui.KeyIn.Enter, ui.KeyIn.Space, ui.KeyIn.Down] { r.key(mut s, key) }
         assert s.offers.len() == 1 && s.selected is .None && sent(mut s) == ""
         r.press(mut s, answer_button("add"))
         assert s.offers.is_empty() && added(mut s).len() == 1
-        s.open([link(2, "two")])
+        s.open([offered(2, "two")])
         s.wait(PAUSE)
         r.show(s)
         r.key(mut s, .Escape)
@@ -149,7 +149,7 @@ test "one question at a time" {
         r.press(mut s, row_of(2))
         r.key(mut s, .Backspace)
         let _ = sent(mut s)
-        s.open([link(1, "one")])
+        s.open([offered(1, "one")])
         s.wait(5)
         r.show(s)
         assert r.scene.rect_of(question()) is .None
@@ -168,7 +168,7 @@ test "the question fits the smallest window, whatever the names" {
         for _ in 0..60u64 { long.push("long+name+") }
         let s = State.new("/$long/end")
         let items: Vec<bloodrent.opened.Item> = []
-        for i in 0..PER_QUESTION { items.push(link(i, "$i$long")) }
+        for i in 0..PER_QUESTION { items.push(offered(i, "$i$long")) }
         s.open(items)
         assert s.offers.len() == PER_QUESTION
         let scene = ui.Scene.open<Msg>(2048, MIN_W, MIN_H)

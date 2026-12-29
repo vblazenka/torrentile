@@ -33,7 +33,12 @@ pub enum Msg {
     MoreRows
     AskRemove(u64)
     AskRemoveSelected
-    Remove { delete_files: bool }
+    /// Whether the files of the torrent in question go to the Trash too.
+    TrashFiles(bool)
+    /// Yes to the question.
+    Remove
+    /// Puts `text` on the clipboard. `what` names it in the message afterwards.
+    Copy { text: str, what: str }
     /// Finder or a browser wants these opened.
     Opened(Vec<bloodrent.opened.Item>)
     /// Adds the links the user was asked about.
@@ -46,6 +51,8 @@ pub enum Msg {
 pub struct Removal {
     pub id: u64
     pub name: str
+    /// Its files go to the Trash too.
+    pub trash: bool = false
 }
 
 /// A message at the bottom of the window that goes away by itself.
@@ -75,8 +82,12 @@ pub struct State {
     pub outbox: Vec<bloodrent.view.Command>
     /// Addresses of files to open in a player. The caller of `on` does that after passing on `outbox`.
     pub to_play: Vec<str> = []
+    /// What to put on the clipboard, and what to call it. The caller of `on` does that too.
+    pub to_copy: Option<(str, str)> = .None
     /// Where new torrents go.
     pub download_dir: str
+    /// The user's own folder, which paths show as `~`.
+    pub home: str = ""
     pub selected: Option<u64> = .None
     pub filter: Filter = .All
     pub tab: Tab = .Overview
@@ -161,6 +172,11 @@ priv fn State.select(mut s: State, id: Option<u64>) {
     s.selected = id
     s.rows = ROWS
     s.outbox.push(.Select(id))
+}
+
+/// For the start, when there is something to show but nobody has chosen yet.
+pub fn State.select_first(mut s: State) {
+    if s.selected is .None && !s.snap.torrents.is_empty() { s.select(.Some(s.snap.torrents[0].id)) }
 }
 
 /// Selects the row after or before the selected one, or the first when none is.
@@ -265,10 +281,12 @@ pub fn on(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) needs { ui.deskt
         .ChooseFile { id, file, chosen } => s.choose_file(id, file, chosen)
         .AskRemove(id) => s.ask_remove(id)
         .AskRemoveSelected => if s.selected is .Some(id) { s.ask_remove(id) }
-        .Remove { delete_files } => {
-            let id = if s.removing is .Some(r) { r.id } else { return }
+        .TrashFiles(yes) => if std.mem.take(mut s.removing) is .Some(r) { s.removing = .Some(Removal { trash: yes, ..r.clone() }) }
+        .Copy { text, what } => { s.to_copy = .Some((move text, move what)) }
+        .Remove => {
+            let (id, trash) = if s.removing is .Some(r) { (r.id, r.trash) } else { return }
             s.close_removal()
-            s.outbox.push(.Remove { id, delete_files })
+            s.outbox.push(.Remove { id, trash })
             if s.selected == .Some(id) { s.select(.None) }
         }
         .Opened(items) => s.opened(items)
@@ -322,9 +340,9 @@ fn reason(e: ui.desktop.Error) -> str {
 pub fn shell(_s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, "bloodrent", ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size.new(980.0, 640.0)
+            initial_size: ui.app.Size.new(1180.0, 740.0)
             min: .Some(ui.app.Size.new(MIN_W, MIN_H))
-            // Centres the window buttons in a bar as high as ours; see `WINDOW_BUTTONS`.
+            // Makes room for the window buttons where `mac/window.m` puts them.
             toolbar: .Unified {}
         }
         capacity: 2048
@@ -332,5 +350,5 @@ pub fn shell(_s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.every("tick", std.time.millis(TICK_MS), .Tick)
 }
 
-pub const MIN_W: f32 = 760.0
-pub const MIN_H: f32 = 480.0
+pub const MIN_W: f32 = 900.0
+pub const MIN_H: f32 = 560.0

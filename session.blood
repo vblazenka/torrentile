@@ -110,7 +110,7 @@ pub struct Network {
 }
 
 /// The engine's thread; run it once. Returns after `Command.Quit`, when everything is saved.
-pub fn Session.run_engine(s: Session, state_dir: str, seed: u64, network: Network) needs { bloodrent.engine.Names, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn Session.run_engine(s: Session, state_dir: str, seed: u64, network: Network) needs { bloodrent.engine.Names, bloodrent.trash.Bin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let poller = s.poller.recv() catch { std.sync.ChannelClosed { .. } => return }
     let e = bloodrent.engine.Engine.open(state_dir, move poller, seed, PORTS)
     e.allow_private = network.allow_private

@@ -294,7 +294,7 @@ fn Torrent.add_trackers(mut t: Torrent, urls: Vec<str>) {
     }
 }
 
-fn Torrent.delete_files(mut t: Torrent) needs { std.sys.Fs } fails { std.sys.IoError } { t.store.delete(t.info)? }
+fn Torrent.trash_files(mut t: Torrent) needs { bloodrent.trash.Bin, std.sys.Fs } fails { std.sys.IoError } { t.store.trash(t.info)? }
 
 /// Remembers a possible peer. For addresses that others name, use `Engine.offer`.
 pub fn Torrent.add_candidate(mut t: Torrent, addr: std.sys.SocketAddr) {

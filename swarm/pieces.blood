@@ -416,6 +416,13 @@ priv fn copy_into(mut to: Vec<u8>, at: u64, from: [u8]) {
     let _ = std.slice.copy_from(mut room, from)
 }
 
+/// The pieces that peers have been asked for and that aren't complete.
+pub fn Picker.arriving(p: Picker) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in 0..p.partials.len() { if p.partials[k].blocks.contains(.Requested) { out.push(p.partials[k].piece) } }
+    out
+}
+
 /// The bytes that have arrived of unfinished pieces.
 pub fn Picker.partial_bytes(p: Picker) -> u64 {
     let n: u64 = 0

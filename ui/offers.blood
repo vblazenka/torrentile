@@ -6,7 +6,7 @@ const MAX_OFFERS: u64 = 20
 /// How many links one question is about. All their names have to fit.
 const PER_QUESTION: u64 = 6
 /// How many characters of the download folder fit in one line.
-priv const FOLDER_CHARS: u64 = 56
+priv const FOLDER_CHARS: u64 = 44
 /// Ticks between an answer and the moment when the next question can be answered. It shows one tick earlier.
 const PAUSE: u64 = 3
 
@@ -70,18 +70,18 @@ fn State.answer(mut s: State, yes: bool) {
     s.ask_next(PAUSE)
 }
 
-fn offers_dialog(mut v: ui.View<Msg>, s: State, look: Look) {
+fn offers_dialog(mut v: ui.View<Msg>, s: State) {
     let n = s.offers.len()
     dialog(mut v, "offers", if n == 1 { "Add this torrent?" } else { "Add these $n torrents?" }) { mut v =>
-        v.col("names", ui.Box { gap: 4.0 }) { mut v =>
-            for i in 0..n {
-                v.row_ix(i, ui.Box {}) { mut v => line(mut v, "name", s.offers[i].name, .Fill, LINE, look.body) }
-            }
-        }
         let them = if n == 1 { "it" } else { "them" }
-        v.text_box("text", "Another program, such as your browser, wants to add $them. The download starts right away and goes to this folder:", .Fill, .Hug, look.muted)
-        line(mut v, "folder", bloodrent.text.shorten(s.download_dir, FOLDER_CHARS), .Fill, LINE, look.body)
-        v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
+        paragraph(mut v, "text", "Another program, such as your browser, wants to add $them. The download starts right away.", .Body, MUTED)
+        blank(mut v, "over-names", 1.0, 16.0)
+        v.col("names", ui.Box { gap: 4.0 }) { mut v =>
+            for i in 0..n { v.row_ix(i, ui.Box {}) { mut v => line(mut v, "name", s.offers[i].name, .Strong, INK) } }
+        }
+        blank(mut v, "over-folder", 1.0, 16.0)
+        line(mut v, "folder", "Goes to ${bloodrent.text.shorten(s.short_path(s.download_dir), FOLDER_CHARS)}", .Caption, MUTED)
+        blank(mut v, "over-buttons", 1.0, 20.0)
         // Return only works on a focused button: a page could choose the moment when it is pressed.
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
             v.space()

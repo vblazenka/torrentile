@@ -11,9 +11,9 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
     ]
     ffi: Ffi {
-        symbols: ["bloodrent_opened_*"]
+        symbols: ["bloodrent_opened_*", "bloodrent_trash_*", "bloodrent_window_*"]
         macos: Link {
-            c_sources: ["mac/opened.m"]
+            c_sources: ["mac/opened.m", "mac/trash.m", "mac/window.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
             frameworks: ["AppKit"]
         }

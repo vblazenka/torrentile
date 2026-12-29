@@ -1,0 +1,25 @@
+/// Moves files to the Trash, from where the user can put them back. The other half is `trash.m`.
+namespace bloodrent.trash
+
+pub shareable service Bin {
+    /// Moves a file, or a folder with everything in it.
+    fn put(path: str) fails { std.sys.IoError }
+}
+
+pub shareable extern service Sys {
+    @target(os = "macos")
+    fn put(path: [u8]) -> u32 = "bloodrent_trash_put"
+}
+
+pub layer Bin.Mac: Bin needs { Sys } {
+    fn put(path: str) fails { std.sys.IoError } {
+        // `ENOTSUP`, where there is no Trash. Nothing is deleted then.
+        let code: u32 = if std.os.target() is .MacOs { Sys.put(std.bytes.of_str(path)) } else { 45 }
+        match code {
+            0 => {}
+            2 => fail std.sys.io(.NotFound, path)
+            13 => fail std.sys.io(.Denied, path)
+            _ => fail std.sys.io(.Other { code: code.to_i32() }, path)
+        }
+    }
+}

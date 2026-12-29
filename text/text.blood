@@ -30,30 +30,65 @@ pub fn shorten(text: str, limit: u64) -> str {
     out
 }
 
-/// `1.4 GB`, in powers of 1000 as the Finder counts.
+/// `880 MB` or `1.39 GB`, in powers of 1000 and as precise as the Finder. Never says more than there is.
 pub fn size(bytes: u64) -> str {
-    if bytes < 1000 { return "$bytes B" }
-    let units = ["kB", "MB", "GB", "TB", "PB"]
-    let scale: u64 = 1000
-    let u: u64 = 0
-    while u < 4 && bytes / scale >= 1000 {
-        scale *= 1000
-        u += 1
-    }
-    let whole = bytes / scale
-    if whole >= 100 || u == 0 { return "$whole ${units[u]}" }
-    "$whole.${bytes % scale * 10 / scale} ${units[u]}"
+    let (whole, rest, unit) = scaled(bytes)
+    if unit < 2 || whole >= 100 { return "$whole ${UNITS[unit]}" }
+    // Below a gigabyte, the second digit would only flicker.
+    let digits = if unit == 2 || whole >= 10 { "${rest / 100}" } else { "${rest / 100}${rest / 10 % 10}" }
+    while digits.ends_with("0") { digits = digits[..digits.len() - 1].clone() }
+    if digits.is_empty() { "$whole ${UNITS[unit]}" } else { "$whole.$digits ${UNITS[unit]}" }
 }
 
-pub fn speed(bytes_per_second: u64) -> str { "${size(bytes_per_second)}/s" }
+priv const UNITS: [str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"]
 
-/// `2h 5m`: the two largest units.
+/// How many of the unit numbered `.2` there are in `bytes`, and how many thousandths of it are left.
+priv fn scaled(bytes: u64) -> (u64, u64, u64) {
+    let scale: u64 = 1
+    let unit: u64 = 0
+    while unit < 5 && bytes / scale >= 1000 {
+        scale *= 1000
+        unit += 1
+    }
+    // Dividing first keeps petabytes from overflowing.
+    let rest = if scale == 1 { 0 } else { bytes % scale / (scale / 1000) }
+    (bytes / scale, rest, unit)
+}
+
+/// `4.8` and `MB/s`. The number keeps its zero, `1.0`, so that it doesn't jump about.
+pub fn speed_parts(bytes_per_second: u64) -> (str, str) {
+    let (whole, rest, unit) = scaled(bytes_per_second)
+    (if unit < 2 || whole >= 100 { "$whole" } else { "$whole.${rest / 100}" }, "${UNITS[unit]}/s")
+}
+
+/// `4.8 MB/s`
+pub fn speed(bytes_per_second: u64) -> str {
+    let (n, unit) = speed_parts(bytes_per_second)
+    "$n $unit"
+}
+
+/// `2 h 5 min`: the two largest units. Minutes are rounded up, since this tells how long to wait.
 pub fn duration(seconds: u64) -> str {
-    if seconds < 60 { return "${seconds}s" }
-    if seconds < 3600 { return "${seconds / 60}m ${seconds % 60}s" }
-    if seconds < 86400 { return "${seconds / 3600}h ${seconds / 60 % 60}m" }
-    if seconds < 86400 * 100 { return "${seconds / 86400}d ${seconds / 3600 % 24}h" }
-    "a long time"
+    if seconds < 60 { return "$seconds sec" }
+    let minutes = (seconds - 1) / 60 + 1
+    if minutes < 60 { return "$minutes min" }
+    let hours = minutes / 60
+    if hours < 24 { return if minutes % 60 == 0 { "$hours h" } else { "$hours h ${minutes % 60} min" } }
+    let days = hours / 24
+    if days >= 100 { return "a long time" }
+    if hours % 24 == 0 { "$days d" } else { "$days d ${hours % 24} h" }
+}
+
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// `Today at 14:02`, `3 March at 14:02`, or `3 March 2025` in another year.
+pub fn moment(then: std.time.DateTime, now: std.time.DateTime) -> str {
+    let time = std.time.format_civil(then, "%H:%M")
+    let days_ago = std.time.days_from_civil(now.date) - std.time.days_from_civil(then.date)
+    if days_ago == 0 { return "Today at $time" }
+    if days_ago == 1 { return "Yesterday at $time" }
+    let date = "${then.date.day.to_u64()} ${MONTHS[then.date.month.to_u64() - 1]}"
+    if then.date.year == now.date.year { "$date at $time" } else { "$date ${then.date.year}" }
 }
 
 /// `42.7%`. Never rounds up to 100% before everything is there.

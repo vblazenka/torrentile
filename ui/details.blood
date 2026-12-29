@@ -1,29 +1,61 @@
-/// The pane about the selected torrent.
+/// The right column, about the selected torrent.
 namespace bloodrent.ui
 
-const PANE_H: f32 = 220.0
+/// With the rule at its edge.
+const DETAILS_W: f32 = 406.0
+priv const PAD: f32 = 24.0
 
-fn details(mut v: ui.View<Msg>, s: State, t: bloodrent.view.Torrent, look: Look) {
+fn details(mut v: ui.View<Msg>, s: State, t: bloodrent.view.Torrent) {
     let st = v.style(ui.Style { bg: .Some(color(PANEL)) })
-    separator(mut v, "over-details")
-    v.col("details", ui.Box { h: .Fixed { pt: PANE_H }, style: st }) { mut v =>
-        v.row("head", ui.Box { h: .Fixed { pt: 44.0 }, gap: 4.0, align: .Center, pad: ui.Insets { left: SIDE - INSET, top: 0.0, right: SIDE - INSET, bottom: 0.0 } }) { mut v =>
-            for tab in [Tab.Overview, Tab.Files, Tab.Peers, Tab.Trackers] {
-                choice(mut v, tab.label(), tab.label(), s.tab == tab, .Open(tab))
+    // Between two selections, `detail` is still about the other one.
+    let detail: Option<bloodrent.view.Detail> = if s.snap.detail is .Some(d) && d.id == t.id { .Some(d.clone()) } else { .None }
+    v.col("details", ui.Box { w: .Fixed { pt: DETAILS_W - 1.0 }, h: .Fill, pad: ui.Insets { left: 0.0, top: PAD, right: 0.0, bottom: 0.0 }, style: st }) { mut v =>
+        v.col("head", ui.Box { pad: ui.Insets.xy(PAD, 0.0) }) { mut v =>
+            line(mut v, "name", t.name, .Heading, INK)
+            blank(mut v, "under-name", 1.0, 2.0)
+            if t.status == .Failed { paragraph(mut v, "status", t.status_text(), .Body, DANGER) } else { line(mut v, "status", t.status_text(), .Body, MUTED) }
+            blank(mut v, "over-figure", 1.0, 28.0)
+            figure(mut v, t)
+            blank(mut v, "over-map", 1.0, 24.0)
+            piece_map(mut v, if detail is .Some(d) { d.map.clone() } else { [] })
+            blank(mut v, "over-buttons", 1.0, 24.0)
+            v.row("buttons", ui.Box { gap: 6.0 }) { mut v =>
+                let (which, label) = if t.is_stopped() { (Icon.Play, "Resume") } else { (Icon.Pause, "Pause") }
+                icon_button(mut v, "toggle", which, label, .Primary, .Toggle(t.id))
+                button(mut v, "reveal", "Show in Finder", .Plain, .Reveal(t.id))
+                button(mut v, "recheck", "Check files", .Plain, .Recheck(t.id))
+                bare_button(mut v, "remove", .Trash, "Remove…", .AskRemove(t.id))
             }
-            v.space()
-            let stopped = t.status == .Paused || t.status == .Failed
-            button(mut v, "toggle", if stopped { "Resume" } else { "Pause" }, .Quiet, .Toggle(t.id))
-            button(mut v, "reveal", "Show in Finder", .Quiet, .Reveal(t.id))
-            button(mut v, "recheck", "Check files", .Quiet, .Recheck(t.id))
-            button(mut v, "remove", "Remove…", .Quiet, .AskRemove(t.id))
+            blank(mut v, "over-tabs", 1.0, 28.0)
+            tabs(mut v, s.tab)
         }
-        if s.snap.detail is .Some(d) && d.id == t.id {
+        v.scroll("tab", ui.Box { h: .Fill, pad: ui.Insets { left: PAD, top: 8.0, right: PAD, bottom: PAD } }) { mut v =>
+            let .Some(d) = detail else { return }
             match s.tab {
-                .Overview => overview(mut v, s, t, d, look)
-                .Files => files(mut v, d, s.rows, look)
-                .Peers => peers(mut v, d, s.rows, look)
-                .Trackers => trackers(mut v, d, s.rows, look)
+                .Overview => overview(mut v, s, t, d)
+                .Files => files(mut v, d, s.rows)
+                .Peers => peers(mut v, d, s.rows)
+                .Trackers => trackers(mut v, d, s.rows)
+            }
+        }
+    }
+}
+
+priv fn figure(mut v: ui.View<Msg>, t: bloodrent.view.Torrent) {
+    let percent = if t.size == 0 { "0%" } else { t.percent_text() }
+    v.row("figure", ui.Box { h: .Fixed { pt: Type.Display.line() }, align: .End }) { mut v =>
+        v.row("percent", ui.Box { align: .Baseline }) { mut v =>
+            line(mut v, "number", percent[..percent.len() - 1], .Display, INK, .Hug)
+            let sign = v.style(ui.Style { font: ui.Font.sized(32.0, ui.FACE_REGULAR), color: .Some(color(MUTED)) })
+            v.text_box("sign", "%", .Hug, .Fixed { pt: 36.0 }, sign)
+        }
+        v.describe_range(t.part(), 0.0, 1.0)
+        v.col("amount", ui.Box { w: .Fixed { pt: 130.0 }, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+            if t.size == 0 {
+                line(mut v, "size", if t.status == .FetchingInfo { "Size not known yet" } else { "" }, .Body, MUTED, .Fill, .Right)
+            } else {
+                line(mut v, "done", bloodrent.text.size(t.done), .Strong, INK, .Fill, .Right)
+                line(mut v, "size", "of ${bloodrent.text.size(t.size)}", .Body, MUTED, .Fill, .Right)
             }
         }
     }
@@ -38,97 +70,88 @@ fn Tab.label(t: Tab) -> str {
     }
 }
 
-priv const GRAPH_W: f32 = 260.0
-priv const GRAPH_H: f32 = 96.0
+priv fn tabs(mut v: ui.View<Msg>, open: Tab) {
+    v.row("tabs", ui.Box { gap: 24.0 }) { mut v =>
+        for tab in [Tab.Overview, Tab.Files, Tab.Peers, Tab.Trackers] {
+            let chosen = tab == open
+            // As wide as the bolder words, so that the others stay where they are.
+            let width = v.measure_text(tab.label(), Type.Bold.style(INK).font).ceil()
+            v.col(tab.label(), ui.Box { w: .Fixed { pt: width } }) { mut v =>
+                v.on_click(.Open(tab))
+                v.describe_radio(chosen)
+                let kind: Type = if chosen { .Bold } else { .Strong }
+                let words = kind.style(if chosen { INK } else { MUTED })
+                v.text_box("label", tab.label(), .Fill, .Fixed { pt: kind.line() }, v.style(ui.Style { inherit_hover: true, hover_color: .Some(color(INK)), ..words }))
+                blank(mut v, "gap", 1.0, 10.0)
+                v.rect("under", ui.Box { h: .Fixed { pt: 2.0 }, style: v.style(ui.Style { bg: .Some(if chosen { color(INK) } else { ui.Color.clear() }) }) })
+            }
+        }
+    }
+    rule(mut v, "under-tabs")
+}
 
-priv fn overview(mut v: ui.View<Msg>, s: State, t: bloodrent.view.Torrent, d: bloodrent.view.Detail, look: Look) {
-    v.row("overview", ui.Box { h: .Fill, gap: 28.0, pad: ui.Insets { left: SIDE, top: 6.0, right: SIDE, bottom: 12.0 } }) { mut v =>
-        let width = v.vp().w - 2.0 * SIDE - 28.0 - GRAPH_W
-        v.col("facts", ui.Box { gap: 7.0 }) { mut v =>
-            line(mut v, "pieces", d.pieces_text(), .Fill, SMALL_LINE, look.heading)
-            piece_map(mut v, d.map, width)
-            v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 3.0 })
-            fact(mut v, "folder", "Folder", d.dir, look.body, look)
-            fact(mut v, "down", "Downloaded", bloodrent.text.size(t.downloaded), look.body, look)
-            fact(mut v, "up", "Uploaded", "${bloodrent.text.size(t.uploaded)}${ratio_text(t)}", look.body, look)
-            fact(mut v, "hash", "Info hash", d.hash, look.mono, look)
+/// A few words where there is nothing to list.
+priv fn note(mut v: ui.View<Msg>, text: str) {
+    blank(mut v, "over-note", 1.0, 8.0)
+    paragraph(mut v, "note", text, .Body, MUTED)
+}
+
+priv fn overview(mut v: ui.View<Msg>, s: State, t: bloodrent.view.Torrent, d: bloodrent.view.Detail) {
+    if !d.added.is_empty() { fact(mut v, "added", "Added", d.added) }
+    fact(mut v, "folder", "Folder", bloodrent.text.shorten(s.short_path(d.dir), 34))
+    fact(mut v, "pieces", "Pieces", d.pieces_text())
+    fact(mut v, "down", "Downloaded", bloodrent.text.size(t.downloaded))
+    fact(mut v, "up", "Uploaded", if t.ratio().is_empty() { bloodrent.text.size(t.uploaded) } else { "${bloodrent.text.size(t.uploaded)}, ratio ${t.ratio()}" })
+    fact(mut v, "peers", "Connected", if t.peers == 0 { "Nobody" } else { "${count(t.peers, "peer")}, ${count(t.seeds, "seed")}" })
+    v.row("hash", ui.Box { h: .Fixed { pt: FACT_H }, gap: 16.0, align: .Center }) { mut v =>
+        v.row("fact", ui.Box { align: .Center }) { mut v =>
+            line(mut v, "label", "Info hash", .Body, MUTED, .Fixed { pt: LABEL_W })
+            line(mut v, "value", d.hash, .Strong, INK)
         }
-        v.col("speed", ui.Box { w: .Fixed { pt: GRAPH_W }, gap: 7.0 }) { mut v =>
-            let at = s.history.find_index({ h => h.id == t.id })
-            if at is .Some(i) { speed_graph(mut v, s.history[i], look) }
-        }
+        link(mut v, "copy", "Copy", .Copy { text: d.hash.clone(), what: "The info hash" })
+    }
+    if s.history.find_index({ h => h.id == t.id }) is .Some(i) { speed_graph(mut v, s.history[i]) }
+}
+
+priv const FACT_H: f32 = 32.0
+priv const LABEL_W: f32 = 108.0
+
+priv fn fact(mut v: ui.View<Msg>, key: str, label: str, value: str) {
+    v.row(key, ui.Box { h: .Fixed { pt: FACT_H }, align: .Center }) { mut v =>
+        line(mut v, "label", label, .Body, MUTED, .Fixed { pt: LABEL_W })
+        line(mut v, "value", value, .Strong, INK)
     }
 }
 
 fn bloodrent.view.Detail.pieces_text(d: bloodrent.view.Detail) -> str {
-    if d.pieces == 0 { return "The file list has not arrived yet" }
-    "${d.pieces_done} of ${count(d.pieces, "piece")}, ${bloodrent.text.size(d.piece_len)} each"
+    if d.pieces == 0 { return "Not known yet" }
+    "${d.pieces_done} of ${d.pieces}, ${bloodrent.text.size(d.piece_len)} each"
 }
 
-/// ` (ratio 1.25)`, or nothing before anything was downloaded.
-fn ratio_text(t: bloodrent.view.Torrent) -> str {
-    if t.downloaded == 0 { return "" }
-    let hundredths = (t.uploaded.to_f64() * 100.0 / t.downloaded.to_f64()).to_u64()
-    let cents = hundredths % 100
-    " (ratio ${hundredths / 100}.${cents / 10}${cents % 10})"
-}
+priv const GRAPH_H: f32 = 64.0
 
-priv fn fact(mut v: ui.View<Msg>, key: str, label: str, value: str, style: ui.StyleId, look: Look) {
-    v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
-        line(mut v, "label", label, .Fixed { pt: 84.0 }, LINE, look.muted)
-        line(mut v, "value", value, .Fill, LINE, style)
-    }
-}
-
-/// Which parts of the torrent are here: brighter where more of a stretch is done.
-priv fn piece_map(mut v: ui.View<Msg>, map: Vec<u8>, width: f32) {
-    let h: f32 = 12.0
-    v.canvas_static("map", ui.Size { w: width, h }) { mut c =>
-        c.line(ui.canvas.Pt.new(0.0, h / 2.0), ui.canvas.Pt.new(width, h / 2.0), ui.canvas.StrokeStyle { width: h, ink: wash(0.1) })
-        let from: u64 = 0
-        // Equal neighbours become one stroke, so a complete torrent has no seams.
-        while from < map.len() {
-            let to = from + 1
-            while to < map.len() && map[to] == map[from] { to += 1 }
-            if map[from] > 0 {
-                let level = 0.25 + 0.75 * map[from].to_f32() / 255.0
-                let ink = ui.Color.over_srgb(color(PANEL), color(ACCENT), level)
-                let scale = width / map.len().to_f32()
-                c.line(ui.canvas.Pt.new(from.to_f32() * scale, h / 2.0), ui.canvas.Pt.new(to.to_f32() * scale, h / 2.0), ui.canvas.StrokeStyle { width: h, ink })
-            }
-            from = to
-        }
-    }
-    v.describe_image("Pieces")
-}
-
-priv fn speed_graph(mut v: ui.View<Msg>, h: History, look: Look) {
+priv fn speed_graph(mut v: ui.View<Msg>, h: History) {
     let peak: u64 = 0
     for n in h.down { peak = std.num.max(peak, n) }
     for n in h.up { peak = std.num.max(peak, n) }
-    v.row("title", ui.Box {}) { mut v =>
-        line(mut v, "label", "Last minute", .Fill, SMALL_LINE, look.heading)
-        line(mut v, "peak", if peak == 0 { "" } else { "Peak ${bloodrent.text.speed(peak)}" }, .Fixed { pt: 130.0 }, SMALL_LINE, look.small_end)
+    blank(mut v, "over-graph", 1.0, 12.0)
+    v.row("legend", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        line(mut v, "title", if peak == 0 { "Last minute" } else { "Last minute, up to ${bloodrent.text.speed(peak)}" }, .Caption, MUTED)
+        icon(mut v, "down-icon", .Down, 12.0, ACCENT, 2.0)
+        line(mut v, "down", "Download", .Caption, MUTED, .Hug)
+        blank(mut v, "between", 4.0, 1.0)
+        icon(mut v, "up-icon", .Up, 12.0, SEEDING, 2.0)
+        line(mut v, "up", "Upload", .Caption, MUTED, .Hug)
     }
-    v.canvas_static("graph", ui.Size { w: GRAPH_W, h: GRAPH_H }) { mut c =>
+    blank(mut v, "under-legend", 1.0, 8.0)
+    v.canvas_static("graph", ui.Size { w: MAP_W, h: GRAPH_H }) { mut c =>
         for y in [0.5f32, GRAPH_H / 2.0, GRAPH_H - 0.5] {
-            c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(GRAPH_W, y), ui.canvas.StrokeStyle { ink: ui.Color.over_srgb(color(PANEL), color(INK), 0.07) })
+            c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(MAP_W, y), ui.canvas.StrokeStyle { ink: color(RULE) })
         }
-        curve(mut c, h.up, peak, color(FAINT))
+        curve(mut c, h.up, peak, color(SEEDING))
         curve(mut c, h.down, peak, color(ACCENT))
     }
     v.describe_image("Speed over the last minute")
-    v.row("legend", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        swatch(mut v, "down-ink", ACCENT)
-        line(mut v, "down", "Download", .Fixed { pt: 66.0 }, SMALL_LINE, look.small)
-        swatch(mut v, "up-ink", FAINT)
-        line(mut v, "up", "Upload", .Fixed { pt: 60.0 }, SMALL_LINE, look.small)
-    }
-}
-
-priv fn swatch(mut v: ui.View<Msg>, key: str, ink: u32) {
-    let st = v.style(ui.Style { bg: .Some(color(ink)), corners: .Capsule })
-    v.rect(key, ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 3.0 }, style: st })
 }
 
 /// Joins `samples` from left to right, the newest at the right edge.
@@ -140,141 +163,125 @@ priv fn curve(mut c: ui.canvas.Ctx, samples: Vec<u64>, peak: u64, ink: ui.Color)
 }
 
 priv fn graph_point(samples: Vec<u64>, i: u64, peak: u64) -> ui.canvas.Pt {
-    let x = (HISTORY - samples.len() + i).to_f32() * GRAPH_W / (HISTORY - 1).to_f32()
+    let x = (HISTORY - samples.len() + i).to_f32() * MAP_W / (HISTORY - 1).to_f32()
     let ratio = (samples[i].to_f64() / peak.to_f64()).to_f32()
     ui.canvas.Pt.new(x, GRAPH_H - 2.0 - ratio * (GRAPH_H - 4.0))
 }
 
-/// A scrolling table with a fixed heading row.
-priv fn table(mut v: ui.View<Msg>, key: str, head: |mut ui.View<Msg>| -> (), rows: |mut ui.View<Msg>| -> ()) {
-    v.col(key, ui.Box { h: .Fill }) { mut v =>
-        v.row("head", ui.Box { h: .Fixed { pt: 22.0 }, gap: 12.0, align: .Center, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v => head(mut v) }
-        v.scroll("rows", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 } }) { mut v => rows(mut v) }
+/// A row of a table: a name with details under it, and what `right` puts beside them.
+priv fn entry(mut v: ui.View<Msg>, i: u64, h: f32, left: |mut ui.View<Msg>| -> (), name: str, ink: u32, below: str, below_ink: u32, right: |mut ui.View<Msg>| -> ()) {
+    v.row_ix(i, ui.Box { h: .Fixed { pt: h }, gap: 12.0, align: .Center }) { mut v =>
+        left(mut v)
+        v.col("text", ui.Box { gap: 1.0 }) { mut v =>
+            line(mut v, "name", name, .Strong, ink)
+            line(mut v, "below", below, .Caption, below_ink)
+        }
+        right(mut v)
     }
-}
-
-priv fn table_row(mut v: ui.View<Msg>, i: u64, cells: |mut ui.View<Msg>| -> ()) {
-    let st = v.style(ui.Style { hover_bg: .Some(ui.Color.over_srgb(color(PANEL), color(INK), 0.04)), bg: .Some(ui.Color.clear()) })
-    v.row_ix(i, ui.Box { h: .Fixed { pt: 24.0 }, gap: 12.0, align: .Center, pad: ui.Insets.xy(SIDE, 0.0), style: st }) { mut v => cells(mut v) }
-}
-
-priv fn note(mut v: ui.View<Msg>, text: str, look: Look) {
-    v.row("note", ui.Box { pad: ui.Insets.xy(SIDE, 6.0) }) { mut v => v.text("text", text, look.muted) }
 }
 
 /// Offers the rows that a long table left out.
-priv fn rest(mut v: ui.View<Msg>, total: u64, max: u64, look: Look) {
+priv fn rest(mut v: ui.View<Msg>, total: u64, max: u64) {
     if total <= max { return }
-    v.row("rest", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets.xy(SIDE, 4.0) }) { mut v =>
-        v.text("text", "${total - max} more", look.muted)
-        button(mut v, "more", "Show more", .Quiet, .MoreRows)
+    v.row("rest", ui.Box { h: .Fixed { pt: 36.0 }, gap: 12.0, align: .Center }) { mut v =>
+        line(mut v, "text", "${total - max} more", .Caption, MUTED, .Hug)
+        link(mut v, "more", "Show more", .MoreRows)
     }
 }
 
-priv const NUM: ui.Sizing = ui.Sizing.Fixed { pt: 78.0 }
-priv const PLAY_W: ui.Sizing = ui.Sizing.Fixed { pt: 44.0 }
-
-priv fn files(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64, look: Look) {
-    if d.files.is_empty() {
-        note(mut v, "The file list has not arrived yet.", look)
-        return
-    }
+priv fn files(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64) {
+    if d.files.is_empty() { return note(mut v, "The list of files has not arrived yet.") }
     let chosen: u64 = 0
     for f in d.files { if f.chosen { chosen += 1 } }
     let every: Tick = if chosen == d.files.len() { .On } else if chosen == 0 { .Off } else { .Mixed }
     let total = count(d.files.len(), "file")
-    let head = v.style(text_style(11.5, ui.FACE_MEDIUM, .Right, FAINT))
-    let playable = d.files.find_index({ f => !f.address.is_empty() }) is .Some(_)
-    table(mut v, "files", { mut v =>
+    v.row("head", ui.Box { h: .Fixed { pt: 36.0 }, gap: 12.0, align: .Center }) { mut v =>
         checkbox(mut v, "every", "Download all files", every, .ChooseFile { id: d.id, file: .None, chosen: every != .On })
-        line(mut v, "name", if every == .On { total.clone() } else { "$chosen of $total" }, .Fill, SMALL_LINE, look.heading)
-        line(mut v, "folder", "Folder", .Fill, SMALL_LINE, look.heading)
-        line(mut v, "size", "Size", NUM, SMALL_LINE, head)
-        line(mut v, "done", "Done", NUM, SMALL_LINE, head)
-        if playable { line(mut v, "play", "", PLAY_W, SMALL_LINE, head) }
-    }, { mut v =>
-        for i in 0..std.num.min(d.files.len(), max) {
-            let f = d.files[i]
-            table_row(mut v, i) { mut v =>
-                // The name first: in a long path it is the part that tells files apart.
-                let slash = f.path.rfind("/") ?? f.path.len()
-                let from = if slash == f.path.len() { 0 } else { slash + 1 }
-                checkbox(mut v, "chosen", "Download ${f.path[from..]}", if f.chosen { .On } else { .Off }, .ChooseFile { id: d.id, file: .Some(f.index), chosen: !f.chosen })
-                line(mut v, "name", f.path[from..], .Fill, LINE, if f.chosen { look.body } else { look.muted })
-                line(mut v, "folder", if from == 0 { "" } else { f.path[..slash] }, .Fill, LINE, look.muted)
-                line(mut v, "size", bloodrent.text.size(f.size), NUM, LINE, look.muted_end)
-                line(mut v, "done", f.done_text(), NUM, LINE, look.muted_end)
-                if !f.address.is_empty() {
-                    small_button(mut v, "play", "Play", PLAY_W, .Play { id: d.id, address: f.address.clone() })
-                } else if playable {
-                    v.spacer("play", PLAY_W, .Fixed { pt: 1.0 })
-                }
-            }
-        }
-        rest(mut v, d.files.len(), max, look)
-    })
-}
-
-fn bloodrent.view.File.done_text(f: bloodrent.view.File) -> str {
-    if !f.chosen && f.done == 0 { return "" }
-    if f.size == 0 { "100%" } else { bloodrent.text.percent(f.done, f.size) }
-}
-
-priv fn peers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64, look: Look) {
-    if d.peers.is_empty() {
-        note(mut v, "Nobody is connected.", look)
-        return
+        line(mut v, "text", if every == .On { total } else { "$chosen of $total selected" }, .Caption, MUTED)
     }
-    let head = v.style(text_style(11.5, ui.FACE_MEDIUM, .Right, FAINT))
-    table(mut v, "peers", { mut v =>
-        line(mut v, "address", "Address", .Fixed { pt: 285.0 }, SMALL_LINE, look.heading)
-        line(mut v, "client", "Program", .Fill, SMALL_LINE, look.heading)
-        line(mut v, "has", "Has", NUM, SMALL_LINE, head)
-        line(mut v, "down", "Download", NUM, SMALL_LINE, head)
-        line(mut v, "up", "Upload", NUM, SMALL_LINE, head)
-    }, { mut v =>
-        for i in 0..std.num.min(d.peers.len(), max) {
-            let p = d.peers[i]
-            table_row(mut v, i) { mut v =>
-                line(mut v, "address", p.address, .Fixed { pt: 285.0 }, LINE, look.body)
-                line(mut v, "client", p.client, .Fill, LINE, look.muted)
-                line(mut v, "has", bloodrent.text.percent(p.permille, 1000), NUM, LINE, look.muted_end)
-                line(mut v, "down", rate_text(p.down), NUM, LINE, look.muted_end)
-                line(mut v, "up", rate_text(p.up), NUM, LINE, look.muted_end)
-            }
-        }
-        rest(mut v, d.peers.len(), max, look)
-    })
-}
-
-/// Empty when idle, so that the active peers stand out.
-fn rate_text(rate: u64) -> str { if rate == 0 { "" } else { bloodrent.text.speed(rate) } }
-
-priv fn trackers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64, look: Look) {
-    if d.trackers.is_empty() {
-        note(mut v, "This torrent names no trackers. Peers come from the DHT and from other peers.", look)
-        return
+    for i in 0..std.num.min(d.files.len(), max) {
+        let f = d.files[i]
+        entry(mut v, i, 52.0, { mut v =>
+            checkbox(mut v, "chosen", "Download ${f.name()}", if f.chosen { .On } else { .Off }, .ChooseFile { id: d.id, file: .Some(f.index), chosen: !f.chosen })
+        }, f.name(), if f.chosen { INK } else { MUTED }, f.state_text(), MUTED, { mut v =>
+            if !f.address.is_empty() { button(mut v, "play", "Play", .Plain, .Play { id: d.id, address: f.address.clone() }, .Small) }
+        })
     }
-    let head = v.style(text_style(11.5, ui.FACE_MEDIUM, .Right, FAINT))
-    table(mut v, "trackers", { mut v =>
-        line(mut v, "url", "Tracker", .Fill, SMALL_LINE, look.heading)
-        line(mut v, "status", "Status", .Fill, SMALL_LINE, look.heading)
-        line(mut v, "seeds", "Seeds", .Fixed { pt: 56.0 }, SMALL_LINE, head)
-        line(mut v, "leechers", "Leechers", .Fixed { pt: 60.0 }, SMALL_LINE, head)
-        line(mut v, "next", "Next", NUM, SMALL_LINE, head)
-    }, { mut v =>
-        for i in 0..std.num.min(d.trackers.len(), max) {
-            let t = d.trackers[i]
-            table_row(mut v, i) { mut v =>
-                line(mut v, "url", t.url, .Fill, LINE, look.body)
-                line(mut v, "status", t.status, .Fill, LINE, look.muted)
-                line(mut v, "seeds", number_text(t.seeds), .Fixed { pt: 56.0 }, LINE, look.muted_end)
-                line(mut v, "leechers", number_text(t.leechers), .Fixed { pt: 60.0 }, LINE, look.muted_end)
-                line(mut v, "next", if t.next is .Some(n) { bloodrent.text.duration(n) } else { "" }, NUM, LINE, look.muted_end)
-            }
-        }
-        rest(mut v, d.trackers.len(), max, look)
-    })
+    rest(mut v, d.files.len(), max)
 }
 
-fn number_text(n: Option<u64>) -> str { if n is .Some(x) { "$x" } else { "" } }
+/// Without its folders.
+fn bloodrent.view.File.name(f: bloodrent.view.File) -> str {
+    let slash = f.path.rfind("/") ?? return f.path.clone()
+    f.path[slash + 1..].clone()
+}
+
+/// `soundtrack · 78% of 212 MB`: the folder inside the torrent's own, then how much is here.
+fn bloodrent.view.File.state_text(f: bloodrent.view.File) -> str {
+    let size = bloodrent.text.size(f.size)
+    let state = if !f.chosen {
+        "Skipped · $size"
+    } else if f.done >= f.size {
+        "Done · $size"
+    } else {
+        "${bloodrent.text.percent(f.done, f.size).replace(".0%", "%")} of $size"
+    }
+    let first = f.path.find("/") ?? return state
+    let last = f.path.rfind("/") ?? return state
+    if first == last { return state }
+    let folder = f.path[first + 1..last].clone()
+    "${bloodrent.text.shorten(folder, 24)} · $state"
+}
+
+priv fn peers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64) {
+    if d.peers.is_empty() { return note(mut v, "Nobody is connected.") }
+    for i in 0..std.num.min(d.peers.len(), max) {
+        let p = d.peers[i]
+        entry(mut v, i, 48.0, { mut _v => }, without_port(p.address), INK, if p.client.is_empty() { "Unknown program" } else { p.client.clone() }, MUTED, { mut v =>
+            v.row("numbers", ui.Box { w: .Hug, gap: 8.0 }) { mut v =>
+                line(mut v, "has", bloodrent.text.percent(p.permille, 1000), .Body, MUTED, .Fixed { pt: 46.0 }, .Right)
+                rate(mut v, "down", p.down, ACCENT)
+                rate(mut v, "up", p.up, SEEDING)
+            }
+        })
+    }
+    rest(mut v, d.peers.len(), max)
+}
+
+/// A dash means that nothing is moving that way.
+priv fn rate(mut v: ui.View<Msg>, key: str, n: u64, ink: u32) {
+    line(mut v, key, if n == 0 { "–" } else { bloodrent.text.speed(n) }, .Body, if n == 0 { MUTED } else { ink }, .Fixed { pt: 68.0 }, .Right)
+}
+
+priv fn trackers(mut v: ui.View<Msg>, d: bloodrent.view.Detail, max: u64) {
+    if d.trackers.is_empty() { return note(mut v, "This torrent names no trackers. Peers come from the DHT and from other peers.") }
+    for i in 0..std.num.min(d.trackers.len(), max) {
+        let t = d.trackers[i]
+        entry(mut v, i, 52.0, { mut _v => }, t.host(), INK, t.state_text(), if t.failed { DANGER } else { MUTED }, { mut v =>
+            if t.next is .Some(n) { line(mut v, "next", "in ${bloodrent.text.duration(n)}", .Body, MUTED, .Hug, .Right) }
+        })
+    }
+    rest(mut v, d.trackers.len(), max)
+}
+
+/// `tracker.example.org`, which is what tells trackers apart.
+fn bloodrent.view.Tracker.host(t: bloodrent.view.Tracker) -> str {
+    let scheme = t.url.find("://") ?? return t.url.clone()
+    let from = scheme + 3
+    let rest = t.url[from..]
+    without_port(rest[..rest.find("/") ?? rest.len()].clone())
+}
+
+/// `10.0.0.1` for `10.0.0.1:6881`, and `2001:db8::1` for `[2001:db8::1]:6881`.
+fn without_port(address: str) -> str {
+    if address.starts_with("[") && (try address.find("]")).ok() is .Some(end) { return address[1..end].clone() }
+    address[..address.rfind(":") ?? address.len()].clone()
+}
+
+/// How many it knows of, once it answered; until then what it is doing.
+fn bloodrent.view.Tracker.state_text(t: bloodrent.view.Tracker) -> str {
+    if t.status != "Working" { return t.status.clone() }
+    if t.seeds is .Some(s) && t.leechers is .Some(l) { return "${count(s, "seed")}, $l downloading" }
+    if t.seeds is .Some(s) { return count(s, "seed") }
+    if t.leechers is .Some(l) { "$l downloading" } else { "Working" }
+}

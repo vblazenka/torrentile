@@ -50,7 +50,7 @@ fn run_until_seeding(mut a: Engine, mut b: Engine, seconds: u64) needs { Names, 
 }
 
 test "a torrent travels from a seeder to a leecher" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(7, 300_000)
         plant(data, 32768, 100_001)?
         let a = open_engine("a", 1)?
@@ -72,7 +72,7 @@ test "a torrent travels from a seeder to a leecher" {
 }
 
 test "a magnet link fetches the description from a peer, then the files" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(8, 900_000)
         // Tiny pieces make a description of more than one part.
         plant(data, 1000, 5)?
@@ -93,7 +93,7 @@ test "a magnet link fetches the description from a peer, then the files" {
 }
 
 test "an interrupted download goes on after a restart without checking again" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(9, 200_000)
         plant(data, 32768, 100_000)?
         let b = open_engine("b", 2)?
@@ -119,7 +119,7 @@ test "an interrupted download goes on after a restart without checking again" {
 }
 
 test "pausing stops transfers and removing can keep or delete the files" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         plant(std.rand.stream_bytes(1, 1000), 512, 10)?
         let a = open_engine("a", 1)?
         a.handle(.Add { what: "/t.torrent", dir: "/seed" })
@@ -132,18 +132,18 @@ test "pausing stops transfers and removing can keep or delete the files" {
         assert status_of(a) == .Paused && a.torrents[0].up.per_second() == 0
         a.handle(.Resume(id))
         assert status_of(a) == .Seeding
-        a.handle(.Remove { id, delete_files: false })
+        a.handle(.Remove { id, trash: false })
         assert a.torrents.is_empty() && std.sys.Fs.exists("/seed/t/a")?
         assert bloodrent.resume.load_all("/state/a").is_empty()
         a.handle(.Add { what: "/t.torrent", dir: "/seed" })
-        a.handle(.Remove { id: a.torrents[0].id, delete_files: true })
+        a.handle(.Remove { id: a.torrents[0].id, trash: true })
         assert !std.sys.Fs.exists("/seed/t")?
         a.shut_down()
     }
 }
 
 test "adding something unusable or twice tells the user" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         plant(std.rand.stream_bytes(1, 1000), 512, 10)?
         std.sys.write_text("/junk.torrent", "hello")?
         let a = open_engine("a", 1)?
@@ -166,7 +166,7 @@ test "adding something unusable or twice tells the user" {
 }
 
 test "trackers are told about the start, the end and the stop, and retried after a failure" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let a = open_engine("a", 1)?
         a.handle(.Add { what: "magnet:?xt=urn:btih:a9993e364706816aba3e25717850c26c9cd0d89d&tr=udp%3A%2F%2Ft%3A1", dir: "/dl" })
         a.step(0)
@@ -174,12 +174,17 @@ test "trackers are told about the start, the end and the stop, and retried after
         let id = a.torrents[0].id
         a.announced(id, "udp://t:1", .None, "No answer")
         assert a.torrents[0].trackers[0].status == "No answer"
+        a.handle(.Select(.Some(id)))
+        assert a.snapshot().detail is .Some(d) && d.trackers[0].failed && d.map.is_empty()
         let end = std.sys.Clock.now() + 50 * SECOND
         while std.sys.Clock.now() < end { a.step(SECOND) }
         assert a.jobs.len() == 1
         while std.sys.Clock.now() < end + 20 * SECOND { a.step(SECOND) }
         assert a.jobs.len() == 2 && event_of(a.jobs[1]) == .Started
+        // The one it is waiting for may go better.
+        assert a.snapshot().detail is .Some(d) && !d.trackers[0].failed
         a.announced(id, "udp://t:1", .Some(bloodrent.tracker.Reply { interval: 900 }), "")
+        assert a.snapshot().detail is .Some(d) && !d.trackers[0].failed
         a.handle(.Pause(id))
         assert a.jobs.len() == 3 && event_of(a.jobs[2]) == .Stopped
         // Finished, and gone before the next round of announces.
@@ -193,7 +198,7 @@ test "trackers are told about the start, the end and the stop, and retried after
 }
 
 test "pausing stops a check, resuming goes on with it, and a paused torrent can be checked on request" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         plant(std.rand.stream_bytes(1, 1000), 512, 10)?
         let a = open_engine("a", 1)?
         a.handle(.Add { what: "/t.torrent", dir: "/seed" })
@@ -215,7 +220,7 @@ test "pausing stops a check, resuming goes on with it, and a paused torrent can 
 }
 
 test "a resumed torrent goes back to its peers at once" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(10, 3_000_000)
         plant(data, 32768, 100_000)?
         let a = open_engine("a", 1)?
@@ -252,7 +257,7 @@ fn fake_peer(mut e: Engine, serial: u64) {
 }
 
 test "after a bad piece from several peers, only the one that keeps sending bad data is banned" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(1, 6 * 32768)
         plant(data, 32768, 10)?
         let e = open_engine("a", 1)?
@@ -281,7 +286,7 @@ test "after a bad piece from several peers, only the one that keeps sending bad 
 }
 
 test "a peer that lies about a magnet link's description only holds it up once" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let e = open_engine("a", 1)?
         e.handle(.Add { what: "magnet:?xt=urn:btih:a9993e364706816aba3e25717850c26c9cd0d89d", dir: "/dl" })
         for s in 1..3u64 { fake_peer(mut e, s) }
@@ -308,7 +313,7 @@ test "a peer that lies about a magnet link's description only holds it up once" 
 }
 
 test "strangers can't name addresses on the user's own network" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let e = open_engine("a", 1)?
         e.allow_private = false
         e.handle(.Add { what: "magnet:?xt=urn:btih:a9993e364706816aba3e25717850c26c9cd0d89d&x.pe=192.168.1.1:80&x.pe=8.8.4.4:1&tr=http%3A%2F%2Ft%2F", dir: "/dl" })
@@ -350,7 +355,7 @@ test "one address can't take every connection" {
 }
 
 test "connections and open files stay within the limit for descriptors" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let e = open_engine("a", 1)?
         e.limit_descriptors(256)
         assert e.max_peers == 160
@@ -369,7 +374,7 @@ test "connections and open files stay within the limit for descriptors" {
 }
 
 test "one file of two is downloaded, and the other one later, even after a restart" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(11, 900_000)
         plant(data, 32768, 400_001)?
         let a = open_engine("a", 1)?
@@ -388,7 +393,10 @@ test "one file of two is downloaded, and the other one later, even after a resta
         assert std.sys.Fs.read("/dl/t/a")? == data.slice(0, 400_001)
         assert !std.sys.Fs.exists("/dl/t/sub")?
         b.handle(.Select(.Some(id)))
+        // The simulated clock begins at the time that stands for "not known".
+        b.torrents[0].added = 1
         let .Some(shown) = b.snapshot().detail else { fail std.NotFound {} }
+        assert shown.added.starts_with("Today at ")
         assert shown.files[0].chosen && shown.files[0].done == 400_001 && !shown.files[1].chosen && shown.files[1].done == 0
         // Trackers must not take us for someone who has it all.
         assert !b.torrents[0].trackers[0].finished && b.torrents[0].left() == 900_000 - 13 * 32768
@@ -415,7 +423,7 @@ test "one file of two is downloaded, and the other one later, even after a resta
 }
 
 test "an empty file is created at the end, and only if it is chosen" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         for chosen in [true, false] {
             // `t/a` is empty.
             let data = std.rand.stream_bytes(4, 1000)
@@ -437,8 +445,43 @@ test "an empty file is created at the end, and only if it is chosen" {
     }
 }
 
+/// What the window draws of the first torrent: `#` for all of a square, `+` for a part, `*` for arriving.
+priv fn map_of(e: Engine) -> str {
+    let out = ""
+    for c in e.torrents[0].map() { out.push(if c.arriving { "*" } else if c.have == 255 { "#" } else if c.have > 0 { "+" } else { "." }) }
+    out
+}
+
+test "the map shows every piece, however many there are, and only what is on its way as arriving" {
+    // 6 pieces, one for each row of 30 squares; 360, two for each square; 200, where the shares are uneven.
+    for pieces in [6u64, 360u64, 200u64] {
+        provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
+            plant(std.rand.stream_bytes(1, pieces * 16384), 16384, 16384)?
+            let e = open_engine("a", 1)?
+            e.handle(.Add { what: "/t.torrent", dir: "/dl" })
+            let empty = map_of(e)
+            assert empty.len() == bloodrent.view.MAP_CELLS && empty.replace(".", "").is_empty()
+            for p in 0..pieces {
+                e.torrents[0].picker.have.set(p)
+                assert map_of(e) != empty
+                e.torrents[0].picker.have.clear(p)
+            }
+            e.torrents[0].picker.have.set(0)
+            let first = map_of(e)
+            assert first.starts_with(if pieces == 6 { "##############################." } else if pieces == 360 { "+." } else { "#." })
+            e.torrents[0].picker.have.clear(0)
+            fake_peer(mut e, 1)
+            e.request_blocks(0)
+            assert !e.peers[0].pending.is_empty() && map_of(e).contains("*")
+            e.handle(.Pause(e.torrents[0].id))
+            assert map_of(e) == empty
+            e.shut_down()
+        }
+    }
+}
+
 test "leaving out a file takes back what was asked for it, and a peer with no more to give goes" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         plant(std.rand.stream_bytes(1, 6 * 32768), 32768, 32768)?
         let e = open_engine("a", 1)?
         e.handle(.Add { what: "/t.torrent", dir: "/dl" })
@@ -462,7 +505,7 @@ test "leaving out a file takes back what was asked for it, and a peer with no mo
 }
 
 test "files left out while the disk is checked are sorted out when that is done" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(2, 200_000)
         plant(data, 32768, 100_000)?
         let a = open_engine("a", 1)?
@@ -477,7 +520,7 @@ test "files left out while the disk is checked are sorted out when that is done"
         a.handle(.Recheck(id))
         while status_of(a) == .Checking { a.step(0) }
         assert a.torrents[0].store.places == [bloodrent.store.Place.Kept, .Aside] && status_of(a) == .Seeding
-        a.handle(.Remove { id, delete_files: false })
+        a.handle(.Remove { id, trash: false })
         assert std.sys.Fs.read("/seed/t/a")? == data.slice(0, 100_000) && !std.sys.Fs.exists("/seed/t/sub/b")?
         a.shut_down()
     }
@@ -485,7 +528,7 @@ test "files left out while the disk is checked are sorted out when that is done"
 
 /// A seeder of two files, `t/a` with `first` bytes and `t/sub/b`, and an engine with the same torrent that
 /// knows the seeder. The simulated disk and network must be provided.
-priv fn seeder_and_leecher(data: Vec<u8>, first: u64) -> (Engine, Engine) needs { Names, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+priv fn seeder_and_leecher(data: Vec<u8>, first: u64) -> (Engine, Engine) needs { bloodrent.trash.Bin, Names, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     plant(data, 32768, first)?
     let a = open_engine("a", 1)?
     let b = open_engine("b", 2)?
@@ -505,7 +548,7 @@ priv fn reopen(seed: u64) -> Engine needs { std.sys.Clock, std.sys.Fs, std.sys.N
 
 test "a file chosen during a check keeps what the side file has of it, even after a restart" {
     for restart in [false, true] {
-        provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
             let data = std.rand.stream_bytes(11, 900_000)
             let (a, b) = seeder_and_leecher(data, 400_001)?
             let id = b.torrents[0].id
@@ -536,7 +579,7 @@ test "a file chosen during a check keeps what the side file has of it, even afte
 }
 
 test "a disk that is away for a while costs nothing, not even of files that were left out" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let (a, b) = seeder_and_leecher(std.rand.stream_bytes(12, 900_000), 400_001)?
         run_until_seeding(mut a, mut b, 60)
         let id = b.torrents[0].id
@@ -564,7 +607,7 @@ test "a disk that is away for a while costs nothing, not even of files that were
 
 test "what is left of a file can be deleted by hand, and the file chosen again later" {
     for restart in [false, true] {
-        provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+        provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
             let data = std.rand.stream_bytes(14, 3_000_000)
             let (a, b) = seeder_and_leecher(data, 1_000_001)?
             while b.torrents[0].picker.have.count() < 60 {
@@ -593,7 +636,7 @@ test "what is left of a file can be deleted by hand, and the file chosen again l
 }
 
 test "a deleted leftover does not stop the torrent when someone asks for a piece of it" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(15, 900_000)
         let (a, b) = seeder_and_leecher(data, 400_001)?
         run_until_seeding(mut a, mut b, 60)
@@ -615,7 +658,7 @@ test "a deleted leftover does not stop the torrent when someone asks for a piece
 }
 
 test "the side file goes only after the new choice is saved" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let (a, b) = seeder_and_leecher(std.rand.stream_bytes(13, 900_000), 400_001)?
         b.handle(.Choose { id: b.torrents[0].id, file: .Some(1), chosen: false })
         run_until_seeding(mut a, mut b, 60)
