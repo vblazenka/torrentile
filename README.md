@@ -78,6 +78,12 @@ Your IP address is visible to trackers, the DHT and every peer, as with any BitT
 Players get the file from a small web server inside Torrentile. Only programs on this computer can reach it,
 and only with an address that holds a secret, which changes with every start.
 
+## What it is for
+
+Torrentile is for content that you have the right to download and share, such as Linux images, open films and
+your own files. It uploads while it downloads, so you share everything that you download. It can't tell what
+you are allowed to share: that is your responsibility. It has no search and lists no torrents.
+
 ## How it is built
 
 | Folder | Contents |
@@ -106,3 +112,7 @@ tests/links/run.sh                    # opens files and links with the app, as F
 
 The engine's own tests run whole swarms on a simulated network, clock and disk. The three scripts use the
 real ones, but stay on this computer.
+
+## License
+
+[MIT](LICENSE)
