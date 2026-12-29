@@ -1,7 +1,13 @@
-# bloodrent
+<p align="center"><img src="docs/logo.png" width="128" height="128" alt=""></p>
+<h1 align="center">bloodrent</h1>
+<p align="center">
+  A BitTorrent client with a native window, written in <a href="https://blood-lang.org">Blood</a><br>
+  without other dependencies than Blood's own packages.
+</p>
 
-A BitTorrent client with a native window, written in [Blood](https://blood-lang.org) without other
-dependencies than Blood's own packages.
+<p align="center">
+  <img src="docs/window.png" width="1180" alt="The window: filters and total speeds on the left, a list of six torrents in the middle, and on the right the selected one at 63.3%, with a map of its pieces and its files">
+</p>
 
 ## Run it
 
@@ -85,6 +91,7 @@ and only with an address that holds a secret, which changes with every start.
 | `session.blood` | Runs the engine and its helper threads beside the window |
 | `main.blood` | Options and start-up |
 | `tests/` | Tests from outside: an independent swarm, and a tour of the window |
+| `docs/` | The pictures above |
 
 The window and the engine share only the types in `swarm/view.blood`: the window sends commands, the
 engine publishes snapshots.
