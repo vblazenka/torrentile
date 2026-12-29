@@ -1,101 +1,187 @@
-/// Colours, type and the few controls the window is made of.
+/// Colours, type and the controls the window is made of.
+///
+/// Colour is kept for live data: green arrives, blue leaves, red has failed. Everything around it stays quiet.
 namespace bloodrent.ui
 
-const BG: u32 = 0x16181a
-const PANEL: u32 = 0x1b1e20
-const INK: u32 = 0xeceeef
-const MUTED: u32 = 0xa0a7ad
-const FAINT: u32 = 0x7f878e
-/// The one accent: progress, the selection and the main action.
-const ACCENT: u32 = 0x45b8a0
-const DANGER: u32 = 0xec6a5e
+/// The list's column.
+const WINDOW: u32 = 0x0e1211
+/// The columns beside it, and dialogs.
+const PANEL: u32 = 0x151a19
+/// What is selected, and buttons.
+const RAISED: u32 = 0x1f2624
+/// Dividers, and pieces that are missing.
+const RULE: u32 = 0x262e2c
+/// The track of a ring, and the edge of a dialog.
+const EDGE: u32 = 0x36403d
+/// Downloads, pieces on disk, files that are ticked.
+const ACCENT: u32 = 0x4fd8b4
+/// Seeding and uploads.
+const SEEDING: u32 = 0x9cc7f0
+/// Failures, and confirming a removal.
+const DANGER: u32 = 0xf2857c
+/// Names, figures and the main button.
+const INK: u32 = 0xedf3f1
+/// Details, icons and tabs that aren't open.
+const MUTED: u32 = 0x9ba7a3
+/// Placeholders and counts of zero. Too faint to read on `RAISED`.
+const FAINT: u32 = 0x7e8a86
 
 fn color(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
 
-/// `INK` over `BG`, faintly: separators and hovered or raised surfaces.
-fn wash(alpha: f32) -> ui.Color { ui.Color.over_srgb(color(BG), color(INK), alpha) }
+/// `rgb` with a little of `over`, such as a button under the pointer.
+fn mix(rgb: u32, over: u32, part: f32) -> ui.Color { ui.Color.over_srgb(color(rgb), color(over), part) }
 
-/// `INK` as a translucent layer, for shapes that also lie on the selected row. Layers blend in linear
-/// light, where a little goes a long way: 0.02 here looks like `wash(0.1)`.
-fn veil(alpha: f32) -> ui.Color { color(INK).with_alpha(alpha) }
-
-/// Text styles for this frame.
-@derive(Copy)
-struct Look {
-    title: ui.StyleId
-    body: ui.StyleId
-    muted: ui.StyleId
-    muted_end: ui.StyleId
-    small: ui.StyleId
-    small_end: ui.StyleId
-    danger: ui.StyleId
-    mono: ui.StyleId
-    heading: ui.StyleId
+/// The sizes of text. Each has one weight and one height of line.
+@derive(Copy, Eq)
+enum Type {
+    /// The one large number: progress of the selected torrent.
+    Display
+    /// The total speeds.
+    Readout
+    /// The selected torrent, and titles of dialogs.
+    Heading
+    /// Names and percentages in the list.
+    Title
+    /// The filter or tab that is open, and the main button.
+    Bold
+    /// Buttons, tabs, filters and names of files.
+    Strong
+    /// Details under a name.
+    Body
+    /// Details of files, peers and the network.
+    Caption
+    /// The same, when it can be pressed.
+    CaptionStrong
 }
 
-/// Space around the words of a tab or a borderless button. Rows of them start this much further out,
-/// so that the words line up with the text around them.
-const INSET: f32 = 8.0
-
-/// The height of one line of `body`-sized text.
-const LINE: f32 = 17.0
-const SMALL_LINE: f32 = 15.0
-
-fn text_style(size: f32, face: u8, align: ui.TextAlign, ink: u32) -> ui.Style {
-    ui.Style { font: ui.Font.aligned(size, face, align), color: .Some(color(ink)) }
-}
-
-fn Look.new(mut v: ui.View<Msg>) -> Look {
-    Look {
-        title: v.style(text_style(13.0, ui.FACE_MEDIUM, .Left, INK))
-        body: v.style(text_style(12.5, ui.FACE_REGULAR, .Left, INK))
-        muted: v.style(text_style(12.5, ui.FACE_REGULAR, .Left, MUTED))
-        muted_end: v.style(text_style(12.5, ui.FACE_REGULAR, .Right, MUTED))
-        small: v.style(text_style(11.5, ui.FACE_REGULAR, .Left, MUTED))
-        small_end: v.style(text_style(11.5, ui.FACE_REGULAR, .Right, MUTED))
-        danger: v.style(text_style(11.5, ui.FACE_REGULAR, .Left, DANGER))
-        mono: v.style(text_style(11.5, ui.FACE_MONO, .Left, MUTED))
-        heading: v.style(text_style(11.5, ui.FACE_MEDIUM, .Left, FAINT))
+fn Type.size(t: Type) -> f32 {
+    match t {
+        .Display => 64.0
+        .Readout => 20.0
+        .Heading => 17.0
+        .Title => 15.0
+        .Bold | .Strong | .Body => 13.0
+        .Caption | .CaptionStrong => 12.0
     }
+}
+
+fn Type.line(t: Type) -> f32 {
+    match t {
+        .Display => 60.0
+        .Readout => 26.0
+        .Heading => 24.0
+        .Title => 20.0
+        .Bold | .Strong | .Body => 18.0
+        .Caption | .CaptionStrong => 16.0
+    }
+}
+
+fn Type.face(t: Type) -> u8 {
+    match t {
+        .Display | .Readout | .Heading | .Title | .Bold => ui.FACE_SEMIBOLD
+        .Strong | .CaptionStrong => ui.FACE_MEDIUM
+        .Body | .Caption => ui.FACE_REGULAR
+    }
+}
+
+/// The faces that `Type` uses. Their digits must be equally wide, or numbers would jump as they change.
+pub const FACES: [u8; 3] = [ui.FACE_REGULAR, ui.FACE_MEDIUM, ui.FACE_SEMIBOLD]
+
+fn Type.style(t: Type, ink: u32, align: ui.TextAlign = .Left) -> ui.Style {
+    ui.Style { font: ui.Font.aligned(t.size(), t.face(), align), color: .Some(color(ink)) }
 }
 
 /// One line of text that ends in an ellipsis where it runs out of room.
-fn line(mut v: ui.View<Msg>, key: str, text: str, w: ui.Sizing, h: f32, style: ui.StyleId) {
-    v.text_box(key, text, w, .Fixed { pt: h }, style)
+fn line(mut v: ui.View<Msg>, key: str, text: str, t: Type, ink: u32, w: ui.Sizing = .Fill, align: ui.TextAlign = .Left) {
+    v.text_box(key, text, w, .Fixed { pt: t.line() }, v.style(t.style(ink, align)))
+}
+
+/// Text that takes as many lines as it needs. A single one is as high as `line` makes it.
+fn paragraph(mut v: ui.View<Msg>, key: str, text: str, t: Type, ink: u32, align: ui.TextAlign = .Left) {
+    // The system font's own height of line, which `ui` always uses, is 1.19 times its size.
+    let over = (t.line() - 1.19 * t.size()) / 2.0
+    v.text_box(key, text, .Fill, .Hug, v.style(ui.Style { pad: ui.Insets.xy(0.0, over), ..t.style(ink, align) }))
+}
+
+/// Empty space of a fixed size between things that a `gap` doesn't fit.
+fn blank(mut v: ui.View<Msg>, key: str, w: f32, h: f32) { v.spacer(key, .Fixed { pt: w }, .Fixed { pt: h }) }
+
+@derive(Copy, Eq)
+enum Tone {
+    /// The one thing most people want next. At most one in a view.
+    Primary
+    Plain
+    /// Only confirms a removal.
+    Danger
 }
 
 @derive(Copy, Eq)
-enum Tone { Primary, Plain, Quiet, Danger }
+enum Size { Medium, Small }
 
-fn button(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, move msg: Msg) {
-    let (bg, over, down, ink) = match tone {
-        .Primary => (color(ACCENT), ui.Color.over_srgb(color(ACCENT), color(0xffffff), 0.12), ui.Color.over_srgb(color(ACCENT), color(0x000000), 0.12), color(0x07201b))
-        .Plain => (wash(0.09), wash(0.14), wash(0.19), color(INK))
-        .Quiet => (ui.Color.clear(), wash(0.08), wash(0.13), color(MUTED))
-        .Danger => (ui.Color.over_srgb(color(PANEL), color(DANGER), 0.16), ui.Color.over_srgb(color(PANEL), color(DANGER), 0.26), ui.Color.over_srgb(color(PANEL), color(DANGER), 0.34), color(DANGER))
+fn Size.height(s: Size) -> f32 { if s == .Medium { 36.0 } else { 32.0 } }
+
+fn Size.radius(s: Size) -> f32 { if s == .Medium { 10.0 } else { 8.0 } }
+
+fn Tone.ink(t: Tone) -> u32 { if t == .Plain { INK } else { WINDOW } }
+
+fn Tone.style(t: Tone, size: Size) -> ui.Style {
+    let (rgb, over): (u32, u32) = match t {
+        .Primary => (INK, 0x000000)
+        .Plain => (RAISED, INK)
+        .Danger => (DANGER, 0x000000)
     }
-    let st = v.style(ui.Style {
-        font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
-        color: .Some(ink)
-        bg: .Some(bg)
-        hover_bg: .Some(over)
-        pressed_bg: .Some(down)
-        radius: 6.0
-        pad: ui.Insets.xy(if tone == .Quiet { INSET } else { 12.0 }, 6.0)
-    })
-    v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, st, move msg)
+    let kind: Type = if t == .Plain { .Strong } else { .Bold }
+    ui.Style {
+        bg: .Some(color(rgb))
+        hover_bg: .Some(mix(rgb, over, 0.07))
+        pressed_bg: .Some(mix(rgb, over, 0.14))
+        radius: size.radius()
+        // Text starts at the top of its box.
+        pad: ui.Insets.xy(12.0, (size.height() - kind.line()) / 2.0)
+        ..kind.style(t.ink(), .Center)
+    }
+}
+
+fn button(mut v: ui.View<Msg>, key: str, label: str, tone: Tone, move msg: Msg, size: Size = .Medium) {
+    v.button_box(key, label, .Hug, .Fixed { pt: size.height() }, v.style(tone.style(size)), move msg)
+}
+
+/// A button with an icon before its label. It takes the room that is left in its row.
+fn icon_button(mut v: ui.View<Msg>, key: str, which: Icon, label: str, tone: Tone, move msg: Msg) {
+    v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, gap: 6.0, align: .Center, justify: .Center, style: v.style(tone.style(.Medium)) }) { mut v =>
+        v.on_click(move msg)
+        icon(mut v, "icon", which, 12.0, tone.ink(), if which == .Pause { 2.5 } else { 1.5 })
+        line(mut v, "label", label, if tone == .Plain { .Strong } else { .Bold }, tone.ink(), .Hug)
+    }
+}
+
+/// A button that is only an icon. `label` says what it does to those who can't see it.
+fn bare_button(mut v: ui.View<Msg>, key: str, which: Icon, label: str, move msg: Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets.all(0.0), ..Tone.Plain.style(.Medium) })
+    v.row(key, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_click_label(label)
+        icon(mut v, "icon", which, 16.0, MUTED)
+    }
 }
 
 /// Looks like a button that can't be pressed yet, and takes neither clicks nor the focus.
 fn resting_button(mut v: ui.View<Msg>, key: str, label: str) {
-    let st = v.style(ui.Style {
-        font: ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
-        color: .Some(color(FAINT))
-        bg: .Some(wash(0.05))
-        radius: 6.0
-        pad: ui.Insets.xy(12.0, 6.0)
-    })
-    v.text_box(key, label, .Hug, .Fixed { pt: 28.0 }, st)
+    let plain = Tone.Plain.style(.Medium)
+    let st = v.style(ui.Style { hover_bg: .None, pressed_bg: .None, color: .Some(color(FAINT)), ..plain })
+    v.text_box(key, label, .Hug, .Fixed { pt: Size.Medium.height() }, st)
+}
+
+/// Underlined words that can be pressed, for what matters less than a button.
+fn link(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let words = Type.CaptionStrong.style(MUTED)
+    let text = v.style(ui.Style { inherit_hover: true, hover_color: .Some(color(INK)), ..words })
+    let under = v.style(ui.Style { inherit_hover: true, bg: .Some(color(FAINT)), hover_bg: .Some(color(INK)) })
+    v.col(key, ui.Box { w: .Hug }) { mut v =>
+        v.on_click(move msg)
+        v.text_box("text", label, .Hug, .Fixed { pt: Type.CaptionStrong.line() }, text)
+        v.rect("under", ui.Box { h: .Fixed { pt: 1.0 }, style: under })
+    }
 }
 
 @derive(Copy, Eq)
@@ -103,62 +189,19 @@ enum Tick { On, Off, Mixed }
 
 /// A box to tick. `label` says what it is for to those who can't see what is beside it.
 fn checkbox(mut v: ui.View<Msg>, key: str, label: str, tick: Tick, move msg: Msg) {
-    let st = v.style(ui.Style { radius: 5.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(wash(0.1)), pressed_bg: .Some(wash(0.16)) })
-    v.row(key, ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+    v.row(key, ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } }) { mut v =>
         v.on_click(move msg)
         v.describe_click_label(label)
         v.describe_switch(tick == .On)
-        let (symbol, ink) = match tick {
-            .On => ("checkmark.square.fill", ACCENT)
-            .Off => ("square", FAINT)
-            .Mixed => ("minus.square.fill", ACCENT)
-        }
-        v.system_symbol("icon", symbol, 15.0, 13.0, 0, .Color { color: color(ink) })
-        v.decorative()
+        tick_box(mut v, "box", tick)
     }
 }
 
-/// A choice in a row of them, such as a tab.
-fn choice(mut v: ui.View<Msg>, key: str, label: str, chosen: bool, move msg: Msg) {
-    let st = v.style(ui.Style {
-        font: ui.Font.aligned(12.5, if chosen { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, .Center)
-        color: .Some(color(if chosen { INK } else { MUTED }))
-        bg: .Some(if chosen { wash(0.1) } else { ui.Color.clear() })
-        hover_bg: .Some(wash(if chosen { 0.1 } else { 0.05 }))
-        pressed_bg: .Some(wash(0.13))
-        radius: 6.0
-        pad: ui.Insets.xy(INSET, 5.0)
-    })
-    v.button_box(key, label, .Hug, .Fixed { pt: 26.0 }, st, move msg)
-    v.describe_radio(chosen)
+fn rule(mut v: ui.View<Msg>, key: str) {
+    v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(color(RULE)) }) })
 }
 
-/// A button that fits in a row of a table.
-fn small_button(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, move msg: Msg) {
-    let st = v.style(ui.Style {
-        font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center)
-        color: .Some(color(ACCENT))
-        bg: .Some(wash(0.07))
-        hover_bg: .Some(wash(0.13))
-        pressed_bg: .Some(wash(0.18))
-        radius: 5.0
-        pad: ui.Insets.xy(6.0, 2.0)
-    })
-    v.button_box(key, label, w, .Fixed { pt: 19.0 }, st, move msg)
-}
-
-fn separator(mut v: ui.View<Msg>, key: str) {
-    let st = v.style(ui.Style { bg: .Some(wash(0.07)) })
-    v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style: st })
-}
-
-/// A thin bar filled to `part` of `whole`, `width` points wide.
-fn bar(mut v: ui.View<Msg>, key: str, part: u64, whole: u64, width: f32, ink: u32) {
-    let ratio: f32 = if whole == 0 { 0.0 } else { (part.to_f64() / whole.to_f64()).to_f32() }
-    let track = v.style(ui.Style { bg: .Some(veil(0.022)), corners: .Capsule, clip_children: true })
-    let fill = v.style(ui.Style { bg: .Some(color(ink)), corners: .Capsule })
-    v.row(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: 4.0 }, style: track }) { mut v =>
-        v.rect("fill", ui.Box { w: .Fixed { pt: width * ui.clamp01(ratio) }, h: .Fill, style: fill })
-    }
-    v.describe_range(ratio, 0.0, 1.0)
+/// A rule from top to bottom, between two columns.
+fn upright_rule(mut v: ui.View<Msg>, key: str) {
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(color(RULE)) }) })
 }

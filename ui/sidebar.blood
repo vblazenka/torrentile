@@ -1,0 +1,100 @@
+/// The left column: which torrents to show, how fast it goes, and where downloads go.
+namespace bloodrent.ui
+
+/// With the rule at its edge.
+const SIDEBAR_W: f32 = 208.0
+/// Without room for words.
+const COMPACT_W: f32 = 96.0
+
+fn sidebar(mut v: ui.View<Msg>, s: State, compact: bool) {
+    let st = v.style(ui.Style { bg: .Some(color(PANEL)) })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: (if compact { COMPACT_W } else { SIDEBAR_W }) - 1.0 }, h: .Fill, pad: ui.Insets { left: 12.0, top: 32.0, right: 12.0, bottom: 20.0 }, style: st }) { mut v =>
+        // macOS puts the close, minimise and zoom buttons here; see `mac/window.m`.
+        blank(mut v, "controls", 1.0, 48.0)
+        v.col("filters", ui.Box { gap: 2.0 }) { mut v =>
+            for f in [Filter.All, Filter.Downloading, Filter.Seeding, Filter.Paused] { filter_item(mut v, f, s.count(f), s.filter == f, compact) }
+        }
+        v.space()
+        v.col("speeds", ui.Box { gap: 6.0, pad: ui.Insets { left: if compact { 4.0 } else { 10.0 }, top: 0.0, right: 0.0, bottom: 20.0 } }) { mut v =>
+            speed(mut v, "down", .Down, ACCENT, s.snap.down, compact)
+            speed(mut v, "up", .Up, SEEDING, s.snap.up, compact)
+        }
+        rule(mut v, "over-save")
+        save_location(mut v, s, compact)
+    }
+}
+
+fn Filter.label(f: Filter) -> str {
+    match f {
+        .All => "All"
+        .Downloading => "Downloading"
+        .Seeding => "Seeding"
+        .Paused => "Paused"
+    }
+}
+
+priv fn Filter.icon(f: Filter) -> Icon {
+    match f {
+        .All => .List
+        .Downloading => .Down
+        .Seeding => .Up
+        .Paused => .Pause
+    }
+}
+
+priv fn filter_item(mut v: ui.View<Msg>, f: Filter, n: u64, chosen: bool, compact: bool) {
+    let st = v.style(ui.Style {
+        radius: 8.0
+        bg: .Some(if chosen { color(RAISED) } else { ui.Color.clear() })
+        hover_bg: .Some(if chosen { color(RAISED) } else { mix(PANEL, INK, 0.035) })
+        pad: ui.Insets.xy(10.0, 0.0)
+    })
+    let ink = if chosen { INK } else { MUTED }
+    let kind: Type = if chosen { .Bold } else { .Strong }
+    v.row(f.label(), ui.Box { h: .Fixed { pt: 34.0 }, gap: 10.0, align: .Center, style: st }) { mut v =>
+        v.on_click(.Show(f))
+        v.describe_radio(chosen)
+        if compact { v.describe_click_label(f.label()) }
+        icon(mut v, "icon", f.icon(), 16.0, ink)
+        if compact { v.space() } else { line(mut v, "label", f.label(), kind, ink) }
+        line(mut v, "count", "$n", kind, if n == 0 && !chosen { FAINT } else { ink }, .Hug, .Right)
+    }
+}
+
+priv fn speed(mut v: ui.View<Msg>, key: str, which: Icon, ink: u32, rate: u64, compact: bool) {
+    let (n, unit) = bloodrent.text.speed_parts(rate)
+    v.row(key, ui.Box { gap: if compact { 8.0 } else { 10.0 }, align: .Center }) { mut v =>
+        icon(mut v, "icon", which, 16.0, ink, 1.75)
+        if compact {
+            v.col("rate", ui.Box {}) { mut v =>
+                line(mut v, "number", n, .Title, INK)
+                line(mut v, "unit", unit, .Caption, MUTED)
+            }
+        } else {
+            v.row("rate", ui.Box { gap: 4.0, align: .Baseline }) { mut v =>
+                line(mut v, "number", n, .Readout, INK, .Hug)
+                line(mut v, "unit", unit, .Body, MUTED, .Hug)
+            }
+        }
+    }
+}
+
+priv fn save_location(mut v: ui.View<Msg>, s: State, compact: bool) {
+    let side: f32 = if compact { 4.0 } else { 10.0 }
+    v.col("save", ui.Box { gap: 4.0, pad: ui.Insets { left: side, top: 16.0, right: side, bottom: 0.0 } }) { mut v =>
+        if compact {
+            line(mut v, "title", "Saves to", .Caption, FAINT)
+            line(mut v, "folder", s.folder_name(true), .CaptionStrong, INK)
+            link(mut v, "change", "Change…", .ChooseFolder)
+            line(mut v, "network", if s.snap.port == 0 { "No port" } else { "Port ${s.snap.port}" }, .Caption, FAINT)
+            return
+        }
+        // These two lines are as high as the one between them.
+        v.row("title", ui.Box { h: .Fixed { pt: 18.0 }, align: .Center }) { mut v => line(mut v, "text", "New downloads go to", .Caption, FAINT) }
+        v.row("where", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "folder", s.folder_name(false), .Strong, INK)
+            link(mut v, "change", "Change…", .ChooseFolder)
+        }
+        v.row("network", ui.Box { h: .Fixed { pt: 18.0 }, align: .Center }) { mut v => line(mut v, "text", s.network_text(), .Caption, FAINT) }
+    }
+}

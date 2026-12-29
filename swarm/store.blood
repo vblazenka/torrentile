@@ -303,20 +303,48 @@ priv fn stamp_of(path: str) -> Stamp needs { std.sys.Fs } {
     if found is .Some(st) { Stamp { len: st.len, modified: st.modified.ns } } else { Stamp { len: 0, modified: 0 } }
 }
 
-/// Deletes the torrent's files, then the folders that are left empty. Anything else in them stays.
-pub fn Store.delete(mut s: Store, info: bloodrent.meta.Info) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Moves the torrent's files to the Trash. A folder that holds nothing else goes there whole, so that it can
+/// be put back whole. Otherwise what isn't ours stays, and only folders that are left empty go.
+pub fn Store.trash(mut s: Store, info: bloodrent.meta.Info) needs { bloodrent.trash.Bin, std.sys.Fs } fails { std.sys.IoError } {
     s.delete_side()?
+    let there: Vec<str> = []
+    // The first part of every path, and how many files there are below it.
+    let tops: Vec<(str, u64)> = []
+    let seen = Set.new<FileId>()
     let folders: Vec<str> = []
     for i in 0..info.files.len() {
         let f = info.files[i]
         if f.pad || s.place(i).is_aside() { continue }
         let path = std.path.join(s.dir, f.path)
-        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+        if std.sys.Fs.exists(path)? {
+            there.push(f.path.clone())
+            let slash = f.path.find("/") ?? f.path.len()
+            let top = f.path[..slash].clone()
+            if tops.find_index({ t => t.0 == top }) is .None { tops.push((top.clone(), 0)) }
+            // `A` and `a` are one file on most Macs.
+            let st = std.sys.Fs.stat(path)?
+            if slash < f.path.len() && (st.inode == 0 || seen.insert(FileId { dev: st.dev, inode: st.inode })) {
+                for t in mut tops { if t.0 == top { t.1 += 1 } }
+            }
+        }
         let folder = f.path.clone()
         while (try std.path.parent(folder)).ok() is .Some(up) {
             if up.is_empty() || up == "." || up == folder { break }
             if !folders.contains(up) { folders.push(up.clone()) }
             folder = up
+        }
+    }
+    for (top, ours) in tops {
+        let whole = std.path.join(s.dir, top)
+        // Files are counted, because some disks spell the é of a name differently than the torrent does. A
+        // link to a folder would go without what is in it.
+        if ours > 0 && std.sys.Fs.lstat(whole)?.kind == .Dir && count_files(whole, ours + 1) == ours {
+            bloodrent.trash.Bin.put(whole)?
+            continue
+        }
+        for p in there {
+            let path = std.path.join(s.dir, p)
+            if (p == top || p.starts_with("$top/")) && std.sys.Fs.exists(path)? { bloodrent.trash.Bin.put(path)? }
         }
     }
     // Longest first, so a folder is empty by the time its turn comes. `list` guards the removal:
@@ -327,4 +355,21 @@ pub fn Store.delete(mut s: Store, info: bloodrent.meta.Info) needs { std.sys.Fs 
         let empty = try { std.sys.Fs.list(path)?.is_empty() } catch { std.sys.IoError { .. } => false }
         if empty { std.sys.Fs.remove(path)? }
     }
+}
+
+/// How many files are in `folder` and the folders in it, or at least `enough`. What can't be looked into
+/// counts as a file, and so does a link.
+priv fn count_files(folder: str, enough: u64) -> u64 needs { std.sys.Fs } {
+    let n: u64 = 0
+    let left: Vec<str> = [folder.clone()]
+    while (try left.pop()).ok() is .Some(next) {
+        let entries = std.sys.Fs.list(next) catch { std.sys.IoError { .. } => return enough }
+        for e in entries {
+            // Finder's notes on how it shows a folder.
+            if e.name == ".DS_Store" { continue }
+            if e.kind == .Dir { left.push(std.path.join(next, e.name)) } else { n += 1 }
+            if n >= enough { return n }
+        }
+    }
+    n
 }

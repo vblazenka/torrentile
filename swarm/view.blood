@@ -69,6 +69,20 @@ pub struct Tracker {
     pub leechers: Option<u64> = .None
     /// Seconds until the next announce.
     pub next: Option<u64> = .None
+    /// The last attempt failed, and `status` says why.
+    pub failed: bool = false
+}
+
+/// How many squares the piece map has.
+pub const MAP_CELLS: u64 = 180
+
+/// One square of the piece map: an equal share of the torrent.
+@derive(Copy, Eq, Show)
+pub struct Cell {
+    /// How much of it is on disk, 0 to 255.
+    pub have: u8
+    /// Some of it is on its way right now.
+    pub arriving: bool = false
 }
 
 /// Everything about the selected torrent.
@@ -76,11 +90,13 @@ pub struct Detail {
     pub id: u64
     pub hash: str
     pub dir: str
+    /// When it was added, as `Today at 14:02`. Empty when that isn't known.
+    pub added: str = ""
     pub piece_len: u64
     pub pieces: u64
     pub pieces_done: u64
-    /// How complete each stretch of the torrent is, 0 to 255, in at most 200 equal stretches.
-    pub map: Vec<u8> = []
+    /// `MAP_CELLS` squares, or none before the description is here.
+    pub map: Vec<Cell> = []
     pub files: Vec<File> = []
     pub peers: Vec<Peer> = []
     pub trackers: Vec<Tracker> = []
@@ -105,7 +121,8 @@ pub enum Command {
     Add { what: str, dir: str }
     Pause(u64)
     Resume(u64)
-    Remove { id: u64, delete_files: bool }
+    /// Takes a torrent off the list, and moves its files to the Trash if `trash` is set.
+    Remove { id: u64, trash: bool }
     Recheck(u64)
     /// Takes a file into the download, or leaves it out; all files for `.None`.
     Choose { id: u64, file: Option<u64>, chosen: bool }

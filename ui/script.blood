@@ -11,7 +11,7 @@ namespace bloodrent.ui
 ///     9 recheck         checks its files
 ///     9 file 2          ticks or unticks its second file, or all with `file all`
 ///     9 play 2          plays the second file in its Files tab, in a real player
-///     9 ask-remove      opens the question; then `remove`, `delete` (the files too) or `dismiss`
+///     9 ask-remove      opens the question; then `remove`, `trash` (the files too) or `dismiss`
 ///     9 add-offered     says yes to the links a browser sent; `dismiss` says no
 ///     20 quit
 pub struct Script {
@@ -34,7 +34,7 @@ priv enum Act {
     /// The row in the list of files, from 0, or all.
     File(Option<u64>)
     AskRemove
-    Remove { delete_files: bool }
+    Remove { trash: bool }
     AddOffered
     Dismiss
     Quit
@@ -95,8 +95,8 @@ priv fn act_of(name: str, value: str) -> Option<Act> {
         "toggle" => .Some(.Toggle)
         "recheck" => .Some(.Recheck)
         "ask-remove" => .Some(.AskRemove)
-        "remove" => .Some(.Remove { delete_files: false })
-        "delete" => .Some(.Remove { delete_files: true })
+        "remove" => .Some(.Remove { trash: false })
+        "trash" => .Some(.Remove { trash: true })
         "add-offered" => .Some(.AddOffered)
         "dismiss" => .Some(.Dismiss)
         "quit" => .Some(.Quit)
@@ -134,7 +134,10 @@ priv fn State.act(mut s: State, act: Act, mut cmds: ui.Cmds<Msg>) needs { ui.des
         .Recheck => if s.selected is .Some(id) { on(mut s, .Recheck(id), mut cmds) }
         .File(row) => if s.file_message(row) is .Some(m) { on(mut s, move m, mut cmds) }
         .AskRemove => on(mut s, .AskRemoveSelected, mut cmds)
-        .Remove { delete_files } => on(mut s, .Remove { delete_files }, mut cmds)
+        .Remove { trash } => {
+            on(mut s, .TrashFiles(trash), mut cmds)
+            on(mut s, .Remove, mut cmds)
+        }
         .AddOffered => on(mut s, .AddOffered, mut cmds)
         .Dismiss => on(mut s, .Dismiss, mut cmds)
         .Quit => cmds.quit()

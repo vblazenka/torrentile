@@ -20,7 +20,7 @@ blood build -o bloodrent
 ./bloodrent --help                           # all options
 ```
 
-Downloads go to `~/Downloads` unless you choose another folder at the bottom of the window. The list of
+Downloads go to `~/Downloads` unless you choose another folder at the bottom left of the window. The list of
 torrents and what is already downloaded are kept in `~/Library/Application Support/bloodrent`. Only one
 copy at a time can use that list; `--state FOLDER` gives another copy its own.
 
@@ -29,7 +29,8 @@ it opens. If another program opens torrent files instead, choose bloodrent under
 Info window.
 
 In the window: ⌘O adds torrent files, ↑ and ↓ select, Space pauses or resumes, Delete removes, and
-Escape closes the details.
+Escape closes the details. Removing a torrent keeps its files, unless you tick the box that moves them to
+the Trash.
 
 Video and audio files have a Play button in the Files tab, which works while the download is still going on:
 what the player reads next is downloaded first, also when you jump ahead. It opens VLC or IINA if you have
@@ -52,7 +53,7 @@ Playing a file that isn't ticked ticks it.
 
 - Encrypted connections (MSE), uTP, or BitTorrent v2 torrents
 - Opening a port on your router (UPnP, NAT-PMP). Without one, others can't start a connection to you, so
-  you share less. Forward the port shown at the bottom right if you can.
+  you share less. Forward the port shown at the bottom left if you can.
 - Accept connections over IPv6
 - WebTorrent (`wss://`) trackers, or HTTPS trackers that lack TLS 1.3
 - Trackers on your own network, or peers there that a link, tracker or stranger names, unless started with
@@ -80,7 +81,7 @@ and only with an address that holds a secret, which changes with every start.
 | `swarm/` | The parts of an engine: choosing pieces, files on disk, trackers, the DHT, saved state |
 | `engine/` | The engine, which joins those parts and serves players. One thread, no waiting on anything but the poller |
 | `ui/` | The window |
-| `mac/` | Receives the files and links that Finder and browsers send, in Objective-C |
+| `mac/` | What needs Objective-C: files and links from Finder and browsers, the Trash, the window buttons |
 | `session.blood` | Runs the engine and its helper threads beside the window |
 | `main.blood` | Options and start-up |
 | `tests/` | Tests from outside: an independent swarm, and a tour of the window |

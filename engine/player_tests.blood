@@ -78,7 +78,7 @@ fn body_of(answer: std.bytes.Bytes) -> Vec<u8> {
 }
 
 test "a player reads a file while it downloads, and a jump doesn't wait for the rest" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(5, 12_000_000)
         plant_video(data, 65536, 11_900_001)?
         let a = open_engine("a", 1)?
@@ -126,7 +126,7 @@ test "a player reads a file while it downloads, and a jump doesn't wait for the 
 }
 
 test "only the exact address of a video or audio file is answered" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         plant_video(std.rand.stream_bytes(5, 100_000), 32768, 90_000)?
         let e = open_engine("a", 1)?
         e.serve_players("secret")
@@ -158,7 +158,7 @@ test "only the exact address of a video or audio file is answered" {
 }
 
 test "every kind of range gets its bytes" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(6, 100_000)
         plant_video(data, 32768, 90_000)?
         let e = open_engine("a", 1)?
@@ -193,7 +193,7 @@ test "every kind of range gets its bytes" {
 }
 
 test "a player that waits is let go when the torrent pauses, fails or is removed, and when we quit" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(6, 100_000)
         plant_video(data, 32768, 90_000)?
         for ending in ["pause", "fail", "remove", "quit"] {
@@ -215,7 +215,7 @@ test "a player that waits is let go when the torrent pauses, fails or is removed
             match ending {
                 "pause" => e.handle(.Pause(id))
                 "fail" => { e.torrents[0].error = "The disk is full" }
-                "remove" => e.handle(.Remove { id, delete_files: true })
+                "remove" => e.handle(.Remove { id, trash: true })
                 _ => e.shut_down()
             }
             if ending != "quit" { e.step(0) }
@@ -232,7 +232,7 @@ test "a player that waits is let go when the torrent pauses, fails or is removed
 }
 
 test "a jump takes back requests that no player needs" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         plant_torrent(Vec.filled<u8>(1526 * 20, 7), 100_000_000, 65536, 99_999_000)?
         let e = open_engine("a", 1)?
         e.serve_players("secret")
@@ -262,7 +262,7 @@ test "a jump takes back requests that no player needs" {
 }
 
 test "of two connections the newer one's piece comes first, then the older one's, then what follows" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         plant_torrent(Vec.filled<u8>(1526 * 20, 7), 100_000_000, 65536, 99_999_000)?
         let e = open_engine("a", 1)?
         e.serve_players("secret")
@@ -286,7 +286,7 @@ test "of two connections the newer one's piece comes first, then the older one's
 }
 
 test "a player of a file that is left out gets what is there, and then the end" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(5, 600_000)
         plant_video(data, 32768, 500_000)?
         let e = open_engine("a", 1)?
@@ -317,7 +317,7 @@ test "a player of a file that is left out gets what is there, and then the end" 
 
 /// An engine with a film of 100 MB in pieces of 64 KiB, `n` fake peers that have all of it, and a player that
 /// waits for its first byte.
-fn waiting_player(n: u64) -> Engine needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+fn waiting_player(n: u64) -> Engine needs { bloodrent.trash.Bin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     plant_torrent(Vec.filled<u8>(1526 * 20, 7), 100_000_000, 65536, 99_999_000)?
     let e = open_engine("a", 1)?
     e.now = std.sys.Clock.now() + 60 * SECOND
@@ -345,7 +345,7 @@ fn close_fakes(mut e: Engine) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
 fn asked_for(e: Engine, p: u64, piece: u32) -> bool { e.peers[p].pending.find_index({ b => b.piece == piece }) is .Some(_) }
 
 test "what a player waits for goes to the fast peers, and what comes later to the slow ones" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let e = waiting_player(4)?
         give_speed(mut e, 0, 10_000)
         give_speed(mut e, 1, 2_000_000)
@@ -363,7 +363,7 @@ test "what a player waits for goes to the fast peers, and what comes later to th
 }
 
 test "without a better peer the slow ones, the snubbed and the suspects do what they can" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         for kind in ["slow", "snubbed", "suspect"] {
             let e = waiting_player(2)?
             for p in 0..2u64 {
@@ -379,7 +379,7 @@ test "without a better peer the slow ones, the snubbed and the suspects do what 
 }
 
 test "a fast peer takes over what a player waits for from one that stopped sending" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let e = waiting_player(2)?
         e.request_blocks(0)
         assert asked_for(e, 0, 0)
@@ -396,7 +396,7 @@ test "a fast peer takes over what a player waits for from one that stopped sendi
 }
 
 test "a suspect can't keep a piece to itself that a player waits for" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let e = waiting_player(2)?
         e.torrents[0].picker.urgent = []
         e.peers[0].suspect = true
@@ -416,7 +416,7 @@ test "a suspect can't keep a piece to itself that a player waits for" {
 }
 
 test "of a block that several were asked for, the first copy is enough" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let e = waiting_player(2)?
         e.torrents[0].picker.urgent = [bloodrent.pieces.Stretch { from: 0, to: 1, late: true }]
         for p in 0..2u64 { e.request_blocks(p) }
@@ -429,7 +429,7 @@ test "of a block that several were asked for, the first copy is enough" {
 }
 
 test "HEAD ignores ranges" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         plant_video(std.rand.stream_bytes(5, 100_000), 32768, 90_000)?
         let e = open_engine("a", 1)?
         e.serve_players("secret")
@@ -442,7 +442,7 @@ test "HEAD ignores ranges" {
 }
 
 test "connections that say nothing or are forgotten make room, those in use stay" {
-    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.MemFs, NoNames, bloodrent.trash.Bin.Shredder } {
         let data = std.rand.stream_bytes(5, 600_000)
         plant_video(data, 32768, 500_000)?
         let e = open_engine("a", 1)?

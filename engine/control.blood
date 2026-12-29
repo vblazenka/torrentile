@@ -4,12 +4,12 @@ namespace bloodrent.engine
 /// Descriptions are at most `MAX_INFO_LEN` long. What else a torrent file holds is small.
 const MAX_TORRENT_FILE: u64 = 2 * bloodrent.meta.MAX_INFO_LEN
 
-pub fn Engine.handle(mut e: Engine, command: bloodrent.view.Command) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn Engine.handle(mut e: Engine, command: bloodrent.view.Command) needs { bloodrent.trash.Bin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     match command {
         .Add { what, dir } => e.add(what, dir)
         .Pause(id) => if e.find(id) is .Some(t) { e.pause(t) }
         .Resume(id) => if e.find(id) is .Some(t) { e.resume(t) }
-        .Remove { id, delete_files } => if e.find(id) is .Some(t) { e.remove(t, delete_files) }
+        .Remove { id, trash } => if e.find(id) is .Some(t) { e.remove(t, trash) }
         .Recheck(id) => if e.find(id) is .Some(t) { e.recheck(t) }
         .Choose { id, file, chosen } => if e.find(id) is .Some(t) { e.choose(t, file, chosen) }
         .Select(id) => { e.selected = id }
@@ -150,17 +150,17 @@ fn Engine.want_again(mut e: Engine, t: u64) needs { std.sys.Net, std.sys.Poll } 
     }
 }
 
-fn Engine.remove(mut e: Engine, t: u64, delete_files: bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.remove(mut e: Engine, t: u64, trash: bool) needs { bloodrent.trash.Bin, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     e.leave(t)
     e.close_players_of(e.torrents[t].id)
     bloodrent.resume.forget(e.state_dir, e.torrents[t].source.hash) catch {
         err => e.notices.push("${bloodrent.text.printable(e.torrents[t].source.name, 60)} will be back at the next start: ${err.kind.message()}")
     }
-    if delete_files && e.torrents[t].known {
-        e.torrents[t].delete_files() catch { err => e.notices.push("Could not delete all files: ${err.kind.message()}") }
+    if trash && e.torrents[t].known {
+        e.torrents[t].trash_files() catch { err => e.notices.push("Not all files could be moved to the Trash: ${err.kind.message()}") }
     }
     // Without the torrent, nobody can tell what is in it.
-    e.torrents[t].store.delete_side() catch { err => e.notices.push("Could not delete all files: ${err.kind.message()}") }
+    e.torrents[t].store.delete_side() catch { err => e.notices.push("Could not delete what was left of files you skipped: ${err.kind.message()}") }
     if e.torrents[t].searching { e.dht.forget(e.torrents[t].source.hash) }
     let _ = e.torrents.try_remove(t)
 }

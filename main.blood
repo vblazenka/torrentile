@@ -92,7 +92,7 @@ pub fn main() -> u8 {
     provide {
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio
         std.sys.Net.Live, std.sys.Dns.Live, std.sys.Poll.Live, std.sys.Random.Live, std.sys.TlsRoots.Live
-        bloodrent.engine.Names.Live, bloodrent.opened.Sys, bloodrent.ui.Opener.Live, http.DnsLookup, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live
+        bloodrent.engine.Names.Live, bloodrent.opened.Sys, bloodrent.ui.Opener.Live, bloodrent.trash.Sys, bloodrent.trash.Bin.Mac, bloodrent.window.Sys, http.DnsLookup, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live
         std.os.Libc, std.tasks.PoolTasks
     } {
         let home = std.sys.Env.var("HOME") ?? "."
@@ -129,7 +129,7 @@ fn load_script(path: Option<str>) -> bloodrent.ui.Script needs { std.sys.Fs } fa
     bloodrent.ui.Script.parse(text) catch { bloodrent.ui.BadScript { line } => fail BadUsage { message: "line $line of $p makes no sense" } }
 }
 
-fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 needs { bloodrent.engine.Names, bloodrent.opened.Sys, bloodrent.ui.Opener, http.Client, ui.WindowHost, ui.desktop.Host, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 needs { bloodrent.engine.Names, bloodrent.opened.Sys, bloodrent.trash.Bin, bloodrent.window.Sys, bloodrent.ui.Opener, http.Client, ui.WindowHost, ui.desktop.Host, std.os.Libc, std.sys.Clock, std.sys.Dns, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
     // A peer that hangs up must not end the program.
     std.sys.Process.ignore_sigpipe()
     let wanted = options.dir ?? bloodrent.resume.load_folder(options.state) ?? std.path.join(home, "Downloads")
@@ -155,7 +155,7 @@ fn run(options: Options, home: str, move script: bloodrent.ui.Script) -> u8 need
         for _ in 0..WORKERS { workers.push_linear(fork { session.run_jobs(options.private_trackers) }) }
         workers.push_linear(fork { open_players(session) })
         for what in options.add { session.send(.Add { what: absolute(what), dir: dir.clone() }) }
-        if options.window { show_window(session, options.state, dir, move script) } else { show_progress(session, options) }
+        if options.window { show_window(session, options.state, dir, home, move script) } else { show_progress(session, options) }
         session.send(.Quit)
         std.tasks.Task.join_ok(move engine)
         // Everything is saved. The next start needn't wait for the trackers.
@@ -182,12 +182,13 @@ fn open_players(session: bloodrent.session.Session) needs { bloodrent.ui.Opener 
 }
 
 /// Runs the window until the user closes it.
-fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, move script: bloodrent.ui.Script) needs { bloodrent.opened.Sys, std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
+fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, home: str, move script: bloodrent.ui.Script) needs { bloodrent.opened.Sys, bloodrent.window.Sys, std.sys.Clock, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
     bloodrent.opened.listen()
     let runner = ui.app.Runner.open<ui.app.Main, bloodrent.ui.Msg>()
     defer runner.close()
     let state = bloodrent.ui.State.new(dir)
     state.script = move script
+    state.home = home.clone()
     // The first report comes within milliseconds. Without it the window would open with an empty list.
     let patience = std.sys.Clock.now() + bloodrent.engine.SECOND
     while std.sys.Clock.now() < patience {
@@ -197,6 +198,9 @@ fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, mov
         }
         std.sys.Clock.sleep(std.time.millis(5))
     }
+    state.select_first()
+    for c in std.mem.take(mut state.outbox) { session.send(c.clone()) }
+    let prepared = false
     while runner.next(mut state, bloodrent.ui.shell, bloodrent.ui.draw, { mut s, move m, mut cmds =>
         let tick = m is .Tick
         let folder = s.download_dir.clone()
@@ -214,7 +218,23 @@ fn show_window(session: bloodrent.session.Session, state_dir: str, dir: str, mov
         for c in std.mem.take(mut s.outbox) { session.send(c.clone()) }
         // After those, since a paused torrent has to go on first.
         for address in std.mem.take(mut s.to_play) { session.play(address) }
-    }) {}
+    }) {
+        // Neither the window nor its clipboard can be reached while it handles a message.
+        if !prepared {
+            prepared = runner.with_window(ui.app.MAIN, { mut w => for face in bloodrent.ui.FACES { w.font_features(face, "tnum") } })
+            if prepared {
+                bloodrent.window.place_buttons()
+                runner.invalidate(ui.app.MAIN)
+            }
+        }
+        if std.mem.take(mut state.to_copy) is .Some(copy) {
+            let (text, what) = copy
+            let copied = false
+            runner.with_window(ui.app.MAIN, { mut w => copied = w.clipboard_write(text) })
+            state.notify(if copied { "$what was copied" } else { "$what could not be copied" })
+            runner.invalidate(ui.app.MAIN)
+        }
+    }
 }
 
 /// Prints progress once a second until every torrent is complete, paused or failed; forever with `--seed`.

@@ -1,0 +1,8 @@
+namespace bloodrent.trash
+
+/// A Trash for the disk in memory. It is emptied at once.
+pub layer Bin.Shredder: Bin needs { std.sys.Fs } {
+    fn put(path: str) fails { std.sys.IoError } {
+        if std.sys.Fs.stat(path)?.kind == .Dir { std.sys.Fs.remove_tree(path)? } else { std.sys.Fs.remove(path)? }
+    }
+}

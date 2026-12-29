@@ -50,20 +50,46 @@ test "empty files are created" {
     }
 }
 
-test "deleting a torrent keeps files that are not its own" {
-    provide { std.sys.MemFs } {
+/// Moves to a folder called `/trash`, so that one can see what came as a whole.
+layer bloodrent.trash.Bin.Visible: bloodrent.trash.Bin needs { std.sys.Fs } {
+    fn put(path: str) fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/trash")?
+        std.sys.Fs.rename(path, "/trash/${std.path.file_name(path) ?? "?"}")?
+    }
+}
+
+test "a torrent's folder goes to the Trash whole, unless it holds files that are not its own" {
+    for foreign in [true, false] {
+        provide { std.sys.MemFs, bloodrent.trash.Bin.Visible } {
+            let s = Store.new("/dl", "/state/x.parts")
+            let info = album()
+            s.write(info, 0, b"hello\x00\x00\x00world, bye")?
+            std.sys.write_text("/dl/album/.DS_Store", "how to show it")?
+            if foreign {
+                std.sys.Fs.make_dir_all("/dl/album/sub/deep")?
+                std.sys.write_text("/dl/album/sub/deep/notes.txt", "mine")?
+            }
+            s.trash(info)?
+            assert std.sys.Fs.exists("/dl")? && !std.sys.Fs.exists("/dl/album/a.txt")? && !std.sys.Fs.exists("/dl/album/sub/b.txt")?
+            if foreign {
+                assert std.sys.Fs.read_text("/dl/album/sub/deep/notes.txt")? == "mine"
+                assert std.sys.Fs.read_text("/trash/a.txt")? == "hello" && std.sys.Fs.exists("/trash/b.txt")?
+            } else {
+                assert !std.sys.Fs.exists("/dl/album")? && std.sys.Fs.read_text("/trash/album/sub/b.txt")? == "world, bye"
+            }
+            // Nothing is left to move, which is no failure.
+            s.trash(info)?
+        }
+    }
+}
+
+test "folders of a torrent that are left empty go away" {
+    provide { std.sys.MemFs, bloodrent.trash.Bin.Visible } {
         let s = Store.new("/dl", "/state/x.parts")
-        let info = album()
-        s.write(info, 0, b"hello\x00\x00\x00world, bye")?
+        s.write(album(), 0, b"hello\x00\x00\x00world, bye")?
         std.sys.write_text("/dl/album/notes.txt", "mine")?
-        s.delete(info)?
-        assert !std.sys.Fs.exists("/dl/album/a.txt")?
-        assert !std.sys.Fs.exists("/dl/album/sub")?
-        assert std.sys.Fs.read_text("/dl/album/notes.txt")? == "mine"
-        std.sys.Fs.remove("/dl/album/notes.txt")?
-        s.delete(info)?
-        assert !std.sys.Fs.exists("/dl/album")?
-        assert std.sys.Fs.exists("/dl")?
+        s.trash(album())?
+        assert !std.sys.Fs.exists("/dl/album/sub")? && std.sys.Fs.read_text("/dl/album/notes.txt")? == "mine"
     }
 }
 
@@ -115,7 +141,7 @@ test "a file left out never appears, and gets its data when it is chosen after a
 }
 
 test "leaving out a file keeps the data it has, but never touches a file that isn't ours" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, bloodrent.trash.Bin.Shredder } {
         let s = Store.new("/dl", "/state/x.parts")
         let info = trio()
         let have = bloodrent.pieces.Bitfield.new(4)
@@ -137,7 +163,7 @@ test "leaving out a file keeps the data it has, but never touches a file that is
         assert s.places == [Place.Aside, .Chosen, .Aside]
         std.sys.write_text("/dl/t/a", "aaaaaaaaaa")?
         s.places[0] = .Kept
-        s.delete(info)?
+        s.trash(info)?
         assert !std.sys.Fs.exists("/dl/t/a")? && !std.sys.Fs.exists("/dl/t/b")? && !std.sys.Fs.exists("/state/x.parts")?
         assert std.sys.Fs.read_text("/dl/t/c")? == "mine"
     }

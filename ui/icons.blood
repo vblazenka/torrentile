@@ -1,0 +1,102 @@
+/// Everything the window draws with strokes: icons, the box to tick, rings and the piece map.
+namespace bloodrent.ui
+
+/// Drawn on a grid of 16 by 16, with round ends.
+@derive(Copy, Eq)
+enum Icon { List, Down, Up, Pause, Play, Plus, Trash }
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+/// Bit 0 of `caps` makes the ends round.
+priv fn pen(width: f32, ink: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width, ink, caps: 1 } }
+
+fn icon(mut v: ui.View<Msg>, key: str, which: Icon, size: f32, ink: u32, weight: f32 = 1.5) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c => which.paint(mut c, size / 16.0, weight, color(ink)) }
+    v.decorative()
+}
+
+priv fn Icon.paint(i: Icon, mut c: ui.canvas.Ctx, k: f32, weight: f32, ink: ui.Color) {
+    let strokes: Vec<[f32; 4]> = match i {
+        .List => [[2.5, 4.5, 13.5, 4.5], [2.5, 8.0, 13.5, 8.0], [2.5, 11.5, 13.5, 11.5]]
+        .Down => [[8.0, 2.5, 8.0, 13.5], [3.5, 9.0, 8.0, 13.5], [8.0, 13.5, 12.5, 9.0]]
+        .Up => [[8.0, 13.5, 8.0, 2.5], [3.5, 7.0, 8.0, 2.5], [8.0, 2.5, 12.5, 7.0]]
+        .Pause => [[5.5, 3.0, 5.5, 13.0], [10.5, 3.0, 10.5, 13.0]]
+        .Plus => [[8.0, 2.5, 8.0, 13.5], [2.5, 8.0, 13.5, 8.0]]
+        .Trash => [
+            [2.5, 4.25, 13.5, 4.25], [6.0, 4.25, 6.0, 2.75], [6.0, 2.75, 10.0, 2.75], [10.0, 2.75, 10.0, 4.25]
+            [4.0, 4.25, 4.6, 12.35], [5.85, 13.5, 10.15, 13.5], [11.4, 12.35, 12.0, 4.25]
+            [6.75, 7.0, 6.75, 10.75], [9.25, 7.0, 9.25, 10.75]
+        ]
+        .Play => return paint_play(mut c, pt(4.98 * k, 2.9 * k), pt(12.95 * k, 8.0 * k), pt(4.98 * k, 13.1 * k), 0.73 * k, ink)
+    }
+    let st = pen(weight * k, ink)
+    for s in strokes { c.line(pt(s[0] * k, s[1] * k), pt(s[2] * k, s[3] * k), st) }
+    if i == .Trash {
+        c.quad_bezier(pt(4.6 * k, 12.35 * k), pt(4.7 * k, 13.5 * k), pt(5.85 * k, 13.5 * k), st)
+        c.quad_bezier(pt(10.15 * k, 13.5 * k), pt(11.3 * k, 13.5 * k), pt(11.4 * k, 12.35 * k), st)
+    }
+}
+
+/// A filled triangle whose corners are `r` round.
+priv fn paint_play(mut c: ui.canvas.Ctx, top: ui.canvas.Pt, tip: ui.canvas.Pt, bottom: ui.canvas.Pt, r: f32, ink: ui.Color) {
+    c.tri_solid(top, tip, bottom, ink, 0)
+    let st = pen(2.0 * r, ink)
+    c.line(top, tip, st)
+    c.line(tip, bottom, st)
+    c.line(bottom, top, st)
+}
+
+fn tick_box(mut v: ui.View<Msg>, key: str, tick: Tick) {
+    let st = v.style(if tick == .Off {
+        ui.Style { radius: 5.0, border_w: 1.5, border: .Some(color(FAINT)), inherit_hover: true, hover_border: .Some(color(MUTED)) }
+    } else {
+        ui.Style { radius: 5.0, bg: .Some(color(ACCENT)), inherit_hover: true, hover_bg: .Some(mix(ACCENT, 0xffffff, 0.12)) }
+    })
+    v.stack(key, ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: st }) { mut v =>
+        if tick == .Off { return }
+        v.canvas_static("mark", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+            let st = pen(1.75, color(WINDOW))
+            if tick == .On {
+                c.line(pt(4.5, 8.3), pt(6.8, 10.6), st)
+                c.line(pt(6.8, 10.6), pt(11.5, 5.6), st)
+            } else {
+                c.line(pt(4.75, 8.0), pt(11.25, 8.0), st)
+            }
+        }
+        v.decorative()
+    }
+}
+
+const RING: f32 = 42.0
+priv const TURN: f32 = 6.2831853
+
+/// How far a torrent is, as a ring filled clockwise from the top, around what a press does: go on or pause.
+fn paint_ring(mut c: ui.canvas.Ctx, part: f32, ink: u32, stopped: bool) {
+    let middle = pt(RING / 2.0, RING / 2.0)
+    c.arc(middle, 19.0, 0.0, TURN, ui.canvas.StrokeStyle { width: 2.5, ink: color(if part >= 1.0 { ink } else { EDGE }) })
+    if part > 0.0 && part < 1.0 { c.arc(middle, 19.0, -TURN / 4.0, TURN * (part - 0.25), pen(2.5, color(ink))) }
+    if stopped {
+        paint_play(mut c, pt(18.27, 15.2), pt(27.3, 21.0), pt(18.27, 26.8), 0.77, color(INK))
+    } else {
+        for x in [18.0f32, 24.0] { c.line(pt(x, 16.0), pt(x, 26.0), pen(2.5, color(INK))) }
+    }
+}
+
+const MAP_W: f32 = 357.0
+const MAP_H: f32 = 69.0
+priv const MAP_COLS: u64 = 30
+
+/// The whole torrent from left to right and down, in squares: here, missing, and white where something is
+/// arriving. A square of which only a part is here is darker.
+fn piece_map(mut v: ui.View<Msg>, map: Vec<bloodrent.view.Cell>) {
+    v.canvas_static("map", ui.Size { w: MAP_W, h: MAP_H }) { mut c =>
+        for i in 0..bloodrent.view.MAP_CELLS {
+            let x = (i % MAP_COLS).to_f32() * 12.0
+            let y = (i / MAP_COLS).to_f32() * 12.0 + 4.5
+            let cell = if i < map.len() { map[i] } else { bloodrent.view.Cell { have: 0 } }
+            let ink = if cell.arriving { color(INK) } else if cell.have == 0 { color(RULE) } else { mix(RULE, ACCENT, 0.25 + 0.75 * cell.have.to_f32() / 255.0) }
+            c.line(pt(x, y), pt(x + 9.0, y), ui.canvas.StrokeStyle { width: 9.0, ink })
+        }
+    }
+    v.describe_image("Pieces")
+}

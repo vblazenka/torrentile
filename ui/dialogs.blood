@@ -11,38 +11,47 @@ fn dialog(mut v: ui.View<Msg>, key: str, title: str, content: |mut ui.View<Msg>|
         v.col("center", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
             let panel = v.style(ui.Style {
                 overlay: true
-                bg: .Some(wash(0.07))
+                bg: .Some(color(PANEL))
                 border_w: 1.0
-                border: .Some(wash(0.16))
-                radius: 12.0
-                pad: ui.Insets.all(20.0)
-                shadow_blur: 40.0
-                shadow_dy: 12.0
+                border: .Some(color(EDGE))
+                radius: 16.0
+                pad: ui.Insets.all(25.0)
+                shadow_blur: 48.0
+                shadow_dy: 16.0
                 shadow_alpha: 0.5
             })
-            let big = v.style(text_style(15.0, ui.FACE_SEMIBOLD, .Left, INK))
-            v.col("panel", ui.Box { w: .Fixed { pt: 440.0 }, gap: 8.0, style: panel }) { mut v =>
+            v.col("panel", ui.Box { w: .Fixed { pt: 380.0 }, style: panel }) { mut v =>
                 v.describe_dialog()
                 v.key(.Escape, ui.Mods {}, .Dismiss)
-                v.text("title", title, big)
+                line(mut v, "title", title, .Heading, INK)
+                blank(mut v, "under-title", 1.0, 6.0)
                 content(mut v)
             }
         }
     }
 }
 
-/// Return keeps the files, so that nothing is deleted by reflex.
-fn removal_dialog(mut v: ui.View<Msg>, r: Removal, look: Look) {
-    dialog(mut v, "removal", "Remove this torrent?") { mut v =>
-        v.key(.Enter, ui.Mods {}, .Remove { delete_files: false })
-        line(mut v, "name", r.name, .Fill, LINE, look.body)
-        v.text_box("text", "The files you downloaded stay on disk unless you delete them too.", .Fill, .Hug, look.muted)
-        v.spacer("gap", .Fixed { pt: 1.0 }, .Fixed { pt: 8.0 })
+/// Says what happens to the files before it asks.
+fn removal_dialog(mut v: ui.View<Msg>, s: State, r: Removal) {
+    let .Some(t) = s.find(r.id) else { return }
+    dialog(mut v, "removal", "Remove ${bloodrent.text.shorten(r.name, 32)}?") { mut v =>
+        v.key(.Enter, ui.Mods {}, .Remove)
+        paragraph(mut v, "text", removal_text(t, r.trash), .Body, MUTED)
+        blank(mut v, "over-files", 1.0, 20.0)
+        // Before its description is here, a torrent has no files.
+        if t.status != .FetchingInfo {
+            v.row("files", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
+                v.on_click(.TrashFiles(!r.trash))
+                v.describe_switch(r.trash)
+                tick_box(mut v, "box", if r.trash { .On } else { .Off })
+                line(mut v, "label", "Move the files to the Trash too", .Body, INK, .Hug)
+            }
+            blank(mut v, "over-buttons", 1.0, 20.0)
+        }
         v.row("buttons", ui.Box { gap: 8.0 }) { mut v =>
-            answer(mut v, "delete", "Delete files too", .Danger, .Remove { delete_files: true })
             v.space()
             answer(mut v, "cancel", "Cancel", .Plain, .Dismiss)
-            answer(mut v, "keep", "Remove, keep files", .Primary, .Remove { delete_files: false })
+            answer(mut v, "remove", "Remove", .Danger, .Remove)
         }
     }
 }

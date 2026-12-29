@@ -5,5 +5,5 @@
 8 toggle
 10 toggle
 12 ask-remove
-14 delete
+14 trash
 16 quit
