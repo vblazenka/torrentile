@@ -113,7 +113,7 @@ priv fn holds_any(have: torrentile.pieces.Bitfield, pieces: std.Range) -> bool {
 
 /// Takes file `index` in, and brings what the side file has of it. When this fails, the file
 /// is still left out.
-pub fn Store.choose(mut s: Store, info: torrentile.meta.Info, index: u64, have: torrentile.pieces.Bitfield) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Store.choose(mut s: Store, info: torrentile.meta.Info, index: u64, have: torrentile.pieces.Bitfield) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     if s.place(index).is_aside() {
         let f = info.files[index]
         for p in pieces_of(info, index) {
@@ -142,7 +142,7 @@ pub fn Store.choose_later(mut s: Store, index: u64) {
 }
 
 /// Brings the data of the files that `choose_later` took in. When this fails, it can be tried again.
-pub fn Store.move_due(mut s: Store, info: torrentile.meta.Info, have: torrentile.pieces.Bitfield) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Store.move_due(mut s: Store, info: torrentile.meta.Info, have: torrentile.pieces.Bitfield) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     for i in 0..info.files.len() {
         if s.place(i) != .Due { continue }
         let moved = try s.choose(info, i, have)
@@ -155,7 +155,7 @@ pub fn Store.move_due(mut s: Store, info: torrentile.meta.Info, have: torrentile
 /// Whether there may be data in the side file that is still needed.
 pub fn Store.uses_side(s: Store) -> bool { s.places.contains(.Aside) || s.places.contains(.Due) }
 
-pub fn Store.delete_side(mut s: Store) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Store.delete_side(mut s: Store) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     s.close()
     if std.sys.Fs.exists(s.side)? { std.sys.Fs.remove(s.side)? }
 }
@@ -172,13 +172,13 @@ pub fn Store.is_aside(s: Store, info: torrentile.meta.Info, at: u64, len: u64) -
 }
 
 /// Closes every open file. The store can still be used, and opens them again.
-pub fn Store.close(mut s: Store) needs { std.sys.Fs } {
+pub fn Store.close(mut s: Store) needs { std.os.Libc, std.sys.Fs } {
     for f in s.open { std.sys.Fs.close_quiet(std.os.from_raw(f.fd)) }
     s.open.clear()
 }
 
 /// The descriptor of file `index`, opened if needed. It is created only for writing.
-priv fn Store.file(mut s: Store, info: torrentile.meta.Info, index: u64, create: bool) -> i32 needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn Store.file(mut s: Store, info: torrentile.meta.Info, index: u64, create: bool) -> i32 needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     if s.open.find_index({ f => f.index == index }) is .Some(i) { return s.open[i].fd }
     let path = if index == SIDE { s.side.clone() } else { std.path.join(s.dir, info.files[index].path) }
     if create { std.sys.Fs.make_dir_all(std.path.parent(path) ?? s.dir.clone())? }
@@ -229,7 +229,7 @@ priv fn file_at(info: torrentile.meta.Info, at: u64) -> u64 {
 }
 
 /// Writes `data` at byte `at` of the torrent.
-pub fn Store.write(mut s: Store, info: torrentile.meta.Info, at: u64, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Store.write(mut s: Store, info: torrentile.meta.Info, at: u64, data: [u8]) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let done: u64 = 0
     let i = file_at(info, at)
     while done < data.len() {
@@ -253,7 +253,7 @@ pub fn Store.write(mut s: Store, info: torrentile.meta.Info, at: u64, data: [u8]
 }
 
 /// Appends `len` bytes from byte `at` of the torrent to `into`. Fails if a file is missing or short.
-pub fn Store.read(mut s: Store, info: torrentile.meta.Info, at: u64, len: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Store.read(mut s: Store, info: torrentile.meta.Info, at: u64, len: u64, mut into: std.bytes.Bytes) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let done: u64 = 0
     let i = file_at(info, at)
     while done < len {
@@ -274,7 +274,7 @@ pub fn Store.read(mut s: Store, info: torrentile.meta.Info, at: u64, len: u64, m
 }
 
 /// Creates the chosen files that hold no data, which no write would reach.
-pub fn Store.create_empty(mut s: Store, info: torrentile.meta.Info) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Store.create_empty(mut s: Store, info: torrentile.meta.Info) needs { std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     for i in 0..info.files.len() {
         if info.files[i].len == 0 && !info.files[i].pad && s.place(i) == .Chosen { let _ = s.file(info, i, true)? }
     }
@@ -305,7 +305,7 @@ priv fn stamp_of(path: str) -> Stamp needs { std.sys.Fs } {
 
 /// Moves the torrent's files to the Trash. A folder that holds no other files goes there whole, so that it can
 /// be put back whole. Otherwise what isn't ours stays, and only folders that are left empty go.
-pub fn Store.trash(mut s: Store, info: torrentile.meta.Info) needs { torrentile.trash.Bin, std.sys.Fs } fails { std.sys.IoError } {
+pub fn Store.trash(mut s: Store, info: torrentile.meta.Info) needs { torrentile.trash.Bin, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     s.delete_side()?
     let there: Vec<str> = []
     // The first part of every path that has a folder, and which files below it are ours.

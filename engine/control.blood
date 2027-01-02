@@ -4,7 +4,7 @@ namespace torrentile.engine
 /// Descriptions are at most `MAX_INFO_LEN` long. What else a torrent file holds is small.
 const MAX_TORRENT_FILE: u64 = 2 * torrentile.meta.MAX_INFO_LEN
 
-pub fn Engine.handle(mut e: Engine, command: torrentile.view.Command) needs { torrentile.trash.Bin, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn Engine.handle(mut e: Engine, command: torrentile.view.Command) needs { torrentile.trash.Bin, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     match command {
         .Add { what, dir } => e.add(what, dir)
         .Pause(id) => if e.find(id) is .Some(t) { e.pause(t) }
@@ -18,7 +18,7 @@ pub fn Engine.handle(mut e: Engine, command: torrentile.view.Command) needs { to
 }
 
 /// Adds a `.torrent` file or a magnet link.
-fn Engine.add(mut e: Engine, what: str, dir: str) needs { std.sys.Clock, std.sys.Fs } {
+fn Engine.add(mut e: Engine, what: str, dir: str) needs { std.os.Libc, std.sys.Clock, std.sys.Fs } {
     let link = what.trim().starts_with("magnet:")
     let source = try {
         // Anything can be called `.torrent` and be opened: a film, or a pipe that never says anything.
@@ -62,7 +62,7 @@ fn Engine.insert(mut e: Engine, move source: torrentile.meta.Source, dir: str, a
 }
 
 /// Brings back a torrent from an earlier run.
-pub fn Engine.restore(mut e: Engine, move r: torrentile.resume.Record) needs { std.sys.Fs } {
+pub fn Engine.restore(mut e: Engine, move r: torrentile.resume.Record) needs { std.os.Libc, std.sys.Fs } {
     if e.torrents.find_index({ t => t.source.hash == r.source.hash }) is .Some(_) { return }
     let t = e.insert(r.source.clone(), r.dir, r.added)
     e.torrents[t].paused = r.paused
@@ -73,7 +73,7 @@ pub fn Engine.restore(mut e: Engine, move r: torrentile.resume.Record) needs { s
 }
 
 /// Writes down what is needed to go on after a restart.
-fn Engine.save(mut e: Engine, t: u64) needs { std.sys.Fs } {
+fn Engine.save(mut e: Engine, t: u64) needs { std.os.Libc, std.sys.Fs } {
     // Half-checked files must be checked again, and so must those from which one was deleted.
     let sure = e.torrents[t].checking is .None
     for i in 0..e.torrents[t].info.files.len() {
@@ -99,7 +99,7 @@ fn Engine.save(mut e: Engine, t: u64) needs { std.sys.Fs } {
     }
 }
 
-fn Engine.pause(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.pause(mut e: Engine, t: u64) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     if e.torrents[t].paused { return }
     e.torrents[t].paused = true
     e.torrents[t].check_anyway = false
@@ -107,7 +107,7 @@ fn Engine.pause(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sys.
     e.save(t)
 }
 
-fn Engine.resume(mut e: Engine, t: u64) needs { std.sys.Fs } {
+fn Engine.resume(mut e: Engine, t: u64) needs { std.os.Libc, std.sys.Fs } {
     if !e.torrents[t].paused && e.torrents[t].error.is_empty() { return }
     e.torrents[t].paused = false
     e.torrents[t].error = ""
@@ -119,7 +119,7 @@ fn Engine.resume(mut e: Engine, t: u64) needs { std.sys.Fs } {
     e.save(t)
 }
 
-fn Engine.recheck(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.recheck(mut e: Engine, t: u64) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     if !e.torrents[t].known { return }
     e.leave(t)
     e.torrents[t].error = ""
@@ -129,7 +129,7 @@ fn Engine.recheck(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sy
 }
 
 /// See `Torrent.choose`.
-fn Engine.choose(mut e: Engine, t: u64, file: Option<u64>, chosen: bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.choose(mut e: Engine, t: u64, file: Option<u64>, chosen: bool) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     if !e.torrents[t].known || !e.torrents[t].choose(file, chosen) { return }
     if !e.torrents[t].error.is_empty() { e.close_peers_of(e.torrents[t].id) }
     e.want_again(t)
@@ -138,7 +138,7 @@ fn Engine.choose(mut e: Engine, t: u64, file: Option<u64>, chosen: bool) needs {
 }
 
 /// Tells the peers of torrent `t` what we want from them now.
-fn Engine.want_again(mut e: Engine, t: u64) needs { std.sys.Net, std.sys.Poll } {
+fn Engine.want_again(mut e: Engine, t: u64) needs { std.os.Libc, std.sys.Net, std.sys.Poll } {
     let id = e.torrents[t].id
     for p in 0..e.peers.len() {
         if e.peers[p].torrent != id || e.peers[p].dead || e.peers[p].phase != .Ready { continue }
@@ -150,7 +150,7 @@ fn Engine.want_again(mut e: Engine, t: u64) needs { std.sys.Net, std.sys.Poll } 
     }
 }
 
-fn Engine.remove(mut e: Engine, t: u64, trash: bool) needs { torrentile.trash.Bin, std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.remove(mut e: Engine, t: u64, trash: bool) needs { torrentile.trash.Bin, std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     e.leave(t)
     e.close_players_of(e.torrents[t].id)
     torrentile.resume.forget(e.state_dir, e.torrents[t].source.hash) catch {
@@ -166,7 +166,7 @@ fn Engine.remove(mut e: Engine, t: u64, trash: bool) needs { torrentile.trash.Bi
 }
 
 /// Stops talking to peers and tells the trackers.
-fn Engine.leave(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.leave(mut e: Engine, t: u64) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     e.close_peers_of(e.torrents[t].id)
     // We hung up, not they: whoever worked can be called again as soon as the torrent goes on.
     e.torrents[t].recall_candidates()
@@ -189,7 +189,7 @@ fn Engine.leave(mut e: Engine, t: u64) needs { std.sys.Fs, std.sys.Net, std.sys.
 }
 
 /// Leaves every swarm, saves everything and closes all sockets. `jobs` then holds the last announces.
-pub fn Engine.shut_down(mut e: Engine) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+pub fn Engine.shut_down(mut e: Engine) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     for t in 0..e.torrents.len() {
         if !e.torrents[t].paused { e.leave(t) }
         e.save(t)

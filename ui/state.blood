@@ -340,8 +340,8 @@ fn reason(e: ui.desktop.Error) -> str {
 pub fn shell(_s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window_with(ui.app.MAIN, "Torrentile", ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size.new(1180.0, 740.0)
-            min: .Some(ui.app.Size.new(MIN_W, MIN_H))
+            initial_size: ui.Size.new(1180.0, 740.0)
+            min: .Some(ui.Size.new(MIN_W, MIN_H))
             // Makes room for the window buttons where `mac/window.m` puts them.
             toolbar: .Unified {}
         }

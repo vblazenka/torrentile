@@ -59,7 +59,7 @@ struct Recent {
 
 /// Starts to accept players. Nobody must be able to guess `secret`. Without a free port there is just
 /// nothing to play.
-pub fn Engine.serve_players(mut e: Engine, secret: str) needs { std.sys.Net, std.sys.Poll } {
+pub fn Engine.serve_players(mut e: Engine, secret: str) needs { std.os.Libc, std.sys.Net, std.sys.Poll } {
     let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) catch { std.sys.IoError { .. } => return }
     let port = std.sys.Net.local_port(l) catch { std.sys.IoError { .. } => 0 }
     let .Some(fd) = e.watch_socket(move l, PLAYER_LISTENER) else { return }
@@ -79,7 +79,7 @@ fn Engine.player_index(e: Engine, serial: u64) -> Option<u64> {
     e.players.find_index({ p => p.serial == serial && !p.dead })
 }
 
-fn Engine.accept_players(mut e: Engine) needs { std.sys.Net, std.sys.Poll } {
+fn Engine.accept_players(mut e: Engine) needs { std.os.Libc, std.sys.Net, std.sys.Poll } {
     let .Some(raw) = e.play_listener else { return }
     while true {
         let l = std.os.from_raw(raw)
@@ -95,7 +95,7 @@ fn Engine.accept_players(mut e: Engine) needs { std.sys.Net, std.sys.Poll } {
 
 /// Players forget connections. When there are too many, closes the one least likely to be missed: one that
 /// asked for nothing, else one whose player has stopped reading, else any; of several the most idle.
-priv fn Engine.make_room_for_player(mut e: Engine) needs { std.sys.Net, std.sys.Poll } {
+priv fn Engine.make_room_for_player(mut e: Engine) needs { std.os.Libc, std.sys.Net, std.sys.Poll } {
     let open: u64 = 0
     let least: Option<(u64, u64, u64)> = .None
     for q in 0..e.players.len() {
@@ -110,7 +110,7 @@ priv fn Engine.make_room_for_player(mut e: Engine) needs { std.sys.Net, std.sys.
 }
 
 /// Closes the connection of player `q`. The entry goes at the end of the turn.
-fn Engine.close_player(mut e: Engine, q: u64) needs { std.sys.Net, std.sys.Poll } {
+fn Engine.close_player(mut e: Engine, q: u64) needs { std.os.Libc, std.sys.Net, std.sys.Poll } {
     if e.players[q].dead { return }
     e.players[q].dead = true
     e.unwatch(e.players[q].fd)
@@ -127,7 +127,7 @@ fn Engine.remember(mut e: Engine, r: Reading) {
     e.recent.push(Recent { reading: Reading { waiting: 0, ..r }, until: e.now + LINGER })
 }
 
-fn Engine.close_players_of(mut e: Engine, id: u64) needs { std.sys.Net, std.sys.Poll } {
+fn Engine.close_players_of(mut e: Engine, id: u64) needs { std.os.Libc, std.sys.Net, std.sys.Poll } {
     for q in 0..e.players.len() {
         if e.players[q].reading is .Some(r) && r.torrent == id { e.close_player(q) }
     }
@@ -135,7 +135,7 @@ fn Engine.close_players_of(mut e: Engine, id: u64) needs { std.sys.Net, std.sys.
 }
 
 /// Stops accepting players and hangs up on those there are.
-fn Engine.dismiss_players(mut e: Engine) needs { std.sys.Net, std.sys.Poll } {
+fn Engine.dismiss_players(mut e: Engine) needs { std.os.Libc, std.sys.Net, std.sys.Poll } {
     for q in 0..e.players.len() { e.close_player(q) }
     e.players.clear()
     if e.play_listener is .Some(fd) {
@@ -146,7 +146,7 @@ fn Engine.dismiss_players(mut e: Engine) needs { std.sys.Net, std.sys.Poll } {
     e.play_port = 0
 }
 
-fn Engine.on_player_ready(mut e: Engine, q: u64, ev: std.sys.PollEvent) needs { std.sys.Net, std.sys.Poll } {
+fn Engine.on_player_ready(mut e: Engine, q: u64, ev: std.sys.PollEvent) needs { std.os.Libc, std.sys.Net, std.sys.Poll } {
     if ev.writable && e.players[q].awaiting_write { e.watch_player(q, false) }
     if !(ev.readable || ev.hangup || ev.error) { return }
     let total: u64 = 0
@@ -243,7 +243,7 @@ fn Engine.respond(mut e: Engine, q: u64, rx: [u8], head: http.RequestHead) {
 fn Torrent.is_coming(t: Torrent, piece: u64) -> bool { t.is_checking() || t.can_transfer() && t.picker.wants(piece) }
 
 /// Sends player `q` what is there of what it asked for.
-fn Engine.feed(mut e: Engine, q: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.feed(mut e: Engine, q: u64) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let sent: u64 = 0
     while !e.players[q].dead && e.players[q].answered && !e.players[q].awaiting_write {
         e.load_media(q)
@@ -268,7 +268,7 @@ fn Engine.feed(mut e: Engine, q: u64) needs { std.sys.Fs, std.sys.Net, std.sys.P
 }
 
 /// Reads verified data for player `q` from disk, as far as there is room and data.
-fn Engine.load_media(mut e: Engine, q: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.load_media(mut e: Engine, q: u64) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let .Some(r) = e.players[q].reading else { return }
     let .Some(t) = e.find(r.torrent) else { return e.close_player(q) }
     let piece_len = e.torrents[t].info.piece_len
@@ -303,7 +303,7 @@ fn Engine.load_media(mut e: Engine, q: u64) needs { std.sys.Fs, std.sys.Net, std
 }
 
 /// Once a second: hangs up on those who connect and then say nothing.
-fn Engine.tend_players(mut e: Engine) needs { std.sys.Net, std.sys.Poll } {
+fn Engine.tend_players(mut e: Engine) needs { std.os.Libc, std.sys.Net, std.sys.Poll } {
     for q in 0..e.players.len() {
         if !e.players[q].answered && e.now > e.players[q].moved + 10 * SECOND { e.close_player(q) }
     }

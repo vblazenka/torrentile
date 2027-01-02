@@ -6,7 +6,7 @@ const BOOTSTRAP: [str; 3] = ["router.bittorrent.com", "dht.transmissionbt.com", 
 const BOOTSTRAP_PORT: u16 = 6881
 
 /// Joins the DHT through `nodes`, saved from the last run, and the bootstrap hosts.
-pub fn Engine.join_dht(mut e: Engine, nodes: Vec<std.sys.SocketAddr>) needs { std.sys.Net, std.sys.Poll } {
+pub fn Engine.join_dht(mut e: Engine, nodes: Vec<std.sys.SocketAddr>) needs { std.os.Libc, std.sys.Net, std.sys.Poll } {
     let fd = std.sys.bind_udp(std.sys.SocketAddr.unspecified(e.port)) catch {
         err => {
             e.notices.push("The DHT is off until the next start: ${err.kind.message()}")
@@ -27,7 +27,7 @@ pub fn Engine.resolved(mut e: Engine, addrs: Vec<std.sys.SocketAddr>) {
 }
 
 /// Reads the datagrams that have arrived.
-fn Engine.read_dht(mut e: Engine) needs { std.sys.Net } {
+fn Engine.read_dht(mut e: Engine) needs { std.os.Libc, std.sys.Net } {
     let .Some(raw) = e.dht_socket else { return }
     for _ in 0..100 {
         e.buffer.clear()
@@ -67,7 +67,7 @@ fn Engine.tend_dht(mut e: Engine) {
 }
 
 /// Sends the DHT's datagrams and passes on the peers it found.
-fn Engine.drain_dht(mut e: Engine) needs { std.sys.Net } {
+fn Engine.drain_dht(mut e: Engine) needs { std.os.Libc, std.sys.Net } {
     let .Some(raw) = e.dht_socket else { return }
     for d in std.mem.take(mut e.dht.outbox) {
         let f = std.os.from_raw(raw)
@@ -80,7 +80,7 @@ fn Engine.drain_dht(mut e: Engine) needs { std.sys.Net } {
     }
 }
 
-fn Engine.leave_dht(mut e: Engine) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn Engine.leave_dht(mut e: Engine) needs { std.os.Libc, std.sys.Fs, std.sys.Net, std.sys.Poll } {
     let .Some(raw) = e.dht_socket else { return }
     e.dht_socket = .None
     let nodes = e.dht.contacts()
