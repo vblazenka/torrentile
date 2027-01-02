@@ -102,6 +102,9 @@ you are allowed to share: that is your responsibility. It has no search and list
 The window and the engine share only the types in `swarm/view.blood`: the window sends commands, the
 engine publishes snapshots.
 
+HTTPS goes through [AWS-LC](https://github.com/aws/aws-lc), which Blood's `tls.awslc` package downloads as a
+finished library for the first build.
+
 ```sh
 git config core.hooksPath .githooks   # once per clone: checks every commit
 blood check && blood lint && blood test
